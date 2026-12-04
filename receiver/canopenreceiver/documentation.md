@@ -9,6 +9,17 @@ All metrics and logs share a resource with attribute `canopen.interface`
 (the configured SocketCAN interface name), plus `canopen.node_id` when the
 event is attributable to a specific node.
 
+SDO index/subindex and raw COB-ID identify the measurement or event, not the
+resource. They appear on SDO and raw metric data points and log records.
+For SDOs, index and subindex are integers; raw COB-IDs are hexadecimal strings.
+These receiver-generated attributes take precedence over configured
+field attributes with the same keys.
+
+This changes the previous telemetry schema: `canopen.node_id` is no longer
+duplicated on heartbeat, EMCY, and SDO log records; SDO index/subindex and raw
+COB-ID are no longer resource attributes. Update downstream queries and
+dashboards to use the resource node ID and the record/data point attributes.
+
 ## Metrics
 
 ### `canopen.node.nmt_state`
@@ -34,8 +45,9 @@ event is attributable to a specific node.
   captured raw frame.
 - **Enabled by**: `raw.sniff.metrics: true`, for a COB-ID listed in
   `raw.sniff.cob_ids`.
-- **Attributes (resource)**: `canopen.interface`, `canopen.cob_id`.
-- **Attributes (point)**: `canopen.raw.data` (uppercase hexadecimal payload).
+- **Attributes (resource)**: `canopen.interface`.
+- **Attributes (point)**: `canopen.cob_id` (hex string), `canopen.raw.data`
+  (uppercase hexadecimal payload).
 - No protocol decoding is performed. This exists to capture non-CANopen or
   vendor-proprietary traffic sharing the bus (e.g. a service-tool protocol)
   so it can be decoded by a separate, downstream component.
@@ -46,6 +58,9 @@ event is attributable to a specific node.
   `name`.
 - **Enabled by**: the individual field's `metrics: true`. Not supported for
   `bytes`/`visible_string` fields.
+- **Attributes (point)**: SDO fields include `canopen.sdo.index` and
+  `canopen.sdo.subindex`; raw message and raw transaction fields include
+  `canopen.cob_id`. Configured field attributes are also included.
 - Multiple SDO channels can be configured on the same CAN interface. Each
   channel specifies its node ID and client/server COB-ID pair. Configured
   COB-IDs may use nonstandard assignments; they are only required to be
@@ -84,8 +99,7 @@ event is attributable to a specific node.
 - **Emitted**: only when a node's NMT state changes (not on every
   heartbeat), to avoid flooding logs on a node that stays in one state.
 - **Severity**: Info
-- **Attributes**: `canopen.node_id` (int), `canopen.nmt_state` (string, e.g.
-  `"operational"`).
+- **Attributes**: `canopen.nmt_state` (string, e.g. `"operational"`).
 
 ### EMCY (emergency) messages
 
@@ -93,7 +107,7 @@ event is attributable to a specific node.
 - **Emitted**: on every EMCY frame.
 - **Severity**: Warn (Info if the error code is `0x0000`, i.e. "error
   reset/no error").
-- **Attributes**: `canopen.node_id` (int), `canopen.emcy.error_code` (int),
+- **Attributes**: `canopen.emcy.error_code` (int),
   `canopen.emcy.register` (int). The log body includes a human-readable
   description of the CiA 301 error code category.
 
@@ -111,9 +125,9 @@ event is attributable to a specific node.
   a hex string for `bytes`, the string itself for `visible_string`, or the
   scaled numeric value otherwise.
 - **Attributes**: context metadata only, never the decoded values -
-  `canopen.pdo.name` (PDO), `canopen.node_id`/`canopen.sdo.index`/
+  `canopen.pdo.name` (PDO), `canopen.sdo.index`/
   `canopen.sdo.subindex`/`canopen.sdo.direction`/`canopen.sdo.operation`
-  (SDO object), or `canopen.raw.message` (raw message) - plus every field's
+  (SDO object), or `canopen.cob_id` and `canopen.raw.message` (raw message) - plus every field's
   static `attributes:`, merged in.
   Active SDO poll responses use the same object fields and structured body
   format as passively observed transfers.

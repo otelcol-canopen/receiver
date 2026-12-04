@@ -18,6 +18,10 @@ All behavior is driven by declarative configuration.
 
 Decoded metrics and logs are passed to the Collector pipeline as frames are
 processed. Use the Collector `batch` processor to aggregate data across frames.
+Resource attributes identify the CAN interface and, when known, the node;
+SDO object IDs and raw COB-IDs are attached to log records and metric data
+points instead. See [emitted telemetry](documentation.md) for the schema
+and migration details.
 
 Every field you configure from a PDO, a raw message, an SDO object, or a raw
 transaction's response can be emitted as a metric, a log, or both. Declaring

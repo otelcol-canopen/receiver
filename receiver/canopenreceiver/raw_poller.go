@@ -199,9 +199,9 @@ func (r *canopenReceiver) emitRawTransaction(transaction RawTransactionConfig, f
 	r.buildersMu.Lock()
 	defer r.buildersMu.Unlock()
 	resourceAttrs := map[string]string{"canopen.interface": r.cfg.Interface}
-	resourceAttrs["canopen.cob_id"] = fmt.Sprintf("0x%03X", frame.ID)
+	cobID := fmt.Sprintf("0x%03X", frame.ID)
 	bodyMap := make(map[string]any, len(transaction.Response.Fields))
-	logAttrs := map[string]any{"canopen.raw.transaction": transaction.Name}
+	logAttrs := map[string]any{"canopen.raw.transaction": transaction.Name, "canopen.cob_id": cobID}
 	for _, field := range transaction.Response.Fields {
 		value, err := codec.Decode(frame.Data, field.Type, field.BitOffset, field.ByteLen)
 		if err != nil {
@@ -216,13 +216,18 @@ func (r *canopenReceiver) emitRawTransaction(transaction RawTransactionConfig, f
 			if field.MetricType == MetricSum {
 				kind = emit.KindSum
 			}
+			attrs := make(map[string]any, len(field.Attributes)+1)
+			for key, attr := range field.Attributes {
+				attrs[key] = attr
+			}
+			attrs["canopen.cob_id"] = cobID
 			r.metricsBuilder.Add(emit.MetricPoint{
 				ResourceAttrs: resourceAttrs,
 				Name:          field.Name,
 				Unit:          field.Unit,
 				Kind:          kind,
 				Value:         codec.ApplyScale(value, field.Scale, field.Offset),
-				Attributes:    field.Attributes,
+				Attributes:    attrs,
 			})
 		}
 		if field.Logs && r.logsIfEnabled() != nil {
@@ -235,6 +240,7 @@ func (r *canopenReceiver) emitRawTransaction(transaction RawTransactionConfig, f
 	if len(bodyMap) == 0 || r.logsIfEnabled() == nil {
 		return
 	}
+	logAttrs["canopen.cob_id"] = cobID
 	record := emit.LogRecord{
 		ResourceAttrs: resourceAttrs,
 		Severity:      plog.SeverityNumberInfo,

@@ -3,6 +3,9 @@
 package emit
 
 import (
+	"sort"
+	"strconv"
+	"strings"
 	"time"
 
 	"go.opentelemetry.io/collector/pdata/pcommon"
@@ -52,15 +55,22 @@ func NewMetricsBuilder() *MetricsBuilder {
 }
 
 func resourceKey(attrs map[string]string) string {
-	// Deterministic-enough key for the small, fixed attribute sets this
-	// receiver uses (interface, optionally node_id).
-	key := ""
-	for _, k := range []string{"canopen.interface", "canopen.node_id"} {
-		if v, ok := attrs[k]; ok {
-			key += k + "=" + v + ";"
-		}
+	keys := make([]string, 0, len(attrs))
+	for k := range attrs {
+		keys = append(keys, k)
 	}
-	return key
+	sort.Strings(keys)
+	var key strings.Builder
+	for _, k := range keys {
+		v := attrs[k]
+		key.WriteString(strconv.Itoa(len(k)))
+		key.WriteByte(':')
+		key.WriteString(k)
+		key.WriteString(strconv.Itoa(len(v)))
+		key.WriteByte(':')
+		key.WriteString(v)
+	}
+	return key.String()
 }
 
 func (b *MetricsBuilder) resourceMetrics(attrs map[string]string) (pmetric.ResourceMetrics, map[string]pmetric.Metric) {

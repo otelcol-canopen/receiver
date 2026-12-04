@@ -452,6 +452,41 @@ func TestReceiver_RawTransactionVariableLengthFields(t *testing.T) {
 	}
 }
 
+func TestReceiver_RawTransactionAttributes(t *testing.T) {
+	cfg := createDefaultConfig().(*Config)
+	cfg.Interface = "vcan0"
+	cfg.Logs.Enabled = true
+	cfg.Metrics.Enabled = true
+	r := newCanopenReceiver(cfg, receivertest.NewNopSettings(metadata.Type), nil)
+	transaction := RawTransactionConfig{
+		Name: "read",
+		Response: RawResponseConfig{Fields: []FieldConfig{{
+			Name: "device.value", Type: codec.Uint8, Logs: true, Metrics: true,
+			Attributes: map[string]any{"source": "raw", "canopen.cob_id": "wrong"},
+		}}},
+	}
+	for _, id := range []uint32{0x501, 0x502} {
+		r.emitRawTransaction(transaction, cantransport.Frame{ID: id, Data: []byte{42}})
+	}
+	md := r.metricsBuilder.Emit()
+	require.Equal(t, 1, md.ResourceMetrics().Len())
+	rm := md.ResourceMetrics().At(0)
+	assert.Equal(t, map[string]any{"canopen.interface": "vcan0"}, rm.Resource().Attributes().AsRaw())
+	points := rm.ScopeMetrics().At(0).Metrics().At(0).Gauge().DataPoints()
+	require.Equal(t, 2, points.Len())
+	assert.Equal(t, map[string]any{"canopen.cob_id": "0x501", "source": "raw"}, points.At(0).Attributes().AsRaw())
+	assert.Equal(t, map[string]any{"canopen.cob_id": "0x502", "source": "raw"}, points.At(1).Attributes().AsRaw())
+
+	ld := r.logsBuilder.Emit()
+	require.Equal(t, 1, ld.ResourceLogs().Len())
+	rl := ld.ResourceLogs().At(0)
+	assert.Equal(t, map[string]any{"canopen.interface": "vcan0"}, rl.Resource().Attributes().AsRaw())
+	records := rl.ScopeLogs().At(0).LogRecords()
+	require.Equal(t, 2, records.Len())
+	assert.Equal(t, map[string]any{"canopen.cob_id": "0x501", "canopen.raw.transaction": "read", "source": "raw"}, records.At(0).Attributes().AsRaw())
+	assert.Equal(t, map[string]any{"canopen.cob_id": "0x502", "canopen.raw.transaction": "read", "source": "raw"}, records.At(1).Attributes().AsRaw())
+}
+
 func TestReceiver_RawTransactionPoll(t *testing.T) {
 	bus := cantransport.NewFakeBus()
 	monitor, err := bus.Dial(context.Background(), "vcan0")
