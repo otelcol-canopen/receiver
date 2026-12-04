@@ -113,9 +113,9 @@ func buildSnifferConfig(cfg *Config) sniffer.Config {
 // package's independent Field type.
 func buildSnifferFields(fields []FieldConfig, prefix string) []sniffer.Field {
 	out := make([]sniffer.Field, 0, len(fields))
-	for i, field := range fields {
+	for _, field := range fields {
 		out = append(out, sniffer.Field{
-			Name:       fieldName(field, prefix, i),
+			Name:       fieldName(field, prefix),
 			BitOffset:  field.BitOffset,
 			Type:       field.Type,
 			ByteLen:    field.ByteLen,

@@ -77,7 +77,7 @@ func TestConfig_Validate_OK(t *testing.T) {
 func TestConfig_ValidateOptionalNamesAndFallbacks(t *testing.T) {
 	cfg := validBaseConfig()
 	cfg.PDO = []PDOConfig{{
-		CobID: 0x181, Fields: []FieldConfig{{Type: codec.Uint8}, {Type: codec.Uint8}},
+		CobID: 0x181, Fields: []FieldConfig{{Type: codec.Uint8}, {BitOffset: 8, Type: codec.Uint8}},
 	}}
 	cfg.SDO.Sniff.Objects = []SDOObjectConfig{{
 		NodeID: 1, Index: 0x2001, SubIndex: 2, Fields: []FieldConfig{{Type: codec.Uint8}},
@@ -95,7 +95,7 @@ func TestConfig_ValidateOptionalNamesAndFallbacks(t *testing.T) {
 	require.NoError(t, cfg.Validate())
 	assert.NotEqual(t, rawMessageName(cfg.Raw.Sniff.Messages[0]), rawMessageName(cfg.Raw.Sniff.Messages[1]))
 	assert.NotEqual(t, rawTransactionName(cfg.Raw.Transactions[0]), rawTransactionName(cfg.Raw.Transactions[1]))
-	assert.NotEqual(t, fieldName(cfg.PDO[0].Fields[0], pdoFieldPrefix(0x181), 0), fieldName(cfg.PDO[0].Fields[1], pdoFieldPrefix(0x181), 1))
+	assert.NotEqual(t, fieldName(cfg.PDO[0].Fields[0], pdoFieldPrefix(0x181)), fieldName(cfg.PDO[0].Fields[1], pdoFieldPrefix(0x181)))
 
 	cfg.SDO.Poll.Objects[0].Name = "different"
 	require.ErrorContains(t, cfg.Validate(), "configuration conflicts with passive object")
@@ -105,9 +105,52 @@ func TestConfig_ValidateRejectsExplicitNameMatchingFallback(t *testing.T) {
 	cfg := validBaseConfig()
 	cfg.PDO[0].Fields = []FieldConfig{
 		{Type: codec.Uint8},
-		{Name: "canopen.pdo.cob_181.bit_0.field_0", Type: codec.Uint8},
+		{Name: "canopen.pdo.cob_181.bit_0", BitOffset: 8, Type: codec.Uint8},
 	}
 	require.ErrorContains(t, cfg.Validate(), "duplicate field name")
+}
+
+func TestConfig_ValidateOverlappingUnnamedFields(t *testing.T) {
+	tests := []struct {
+		name   string
+		fields []FieldConfig
+		valid  bool
+	}{
+		{"both unnamed", []FieldConfig{{Type: codec.Uint8}, {Type: codec.Uint16}}, false},
+		{"one unnamed", []FieldConfig{{Name: "first", Type: codec.Uint8}, {Type: codec.Uint16}}, false},
+		{"both named", []FieldConfig{{Name: "first", Type: codec.Uint8}, {Name: "second", Type: codec.Uint16}}, true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cfg := validBaseConfig()
+			cfg.PDO[0].Fields = tt.fields
+			if tt.valid {
+				require.NoError(t, cfg.Validate())
+			} else {
+				require.ErrorContains(t, cfg.Validate(), "fields sharing bit_offset 0 must have explicit names")
+			}
+		})
+	}
+}
+
+func TestConfig_UnnamedValidationErrorsUseFallbackNames(t *testing.T) {
+	t.Run("pdo", func(t *testing.T) {
+		cfg := validBaseConfig()
+		cfg.PDO[0].Name = ""
+		cfg.PDO[0].Fields[0] = FieldConfig{Type: codec.Uint8, Logs: true}
+		cfg.Logs.Enabled = false
+		require.ErrorContains(t, cfg.Validate(), `pdo "0x181" field "canopen.pdo.cob_181.bit_0"`)
+	})
+	t.Run("raw message", func(t *testing.T) {
+		cfg := validBaseConfig()
+		cfg.Raw.Sniff.Messages = []RawMessageConfig{{CobID: 0x501}}
+		require.ErrorContains(t, cfg.Validate(), `raw message "0x501": must declare`)
+	})
+	t.Run("raw transaction", func(t *testing.T) {
+		cfg := validBaseConfig()
+		cfg.Raw.Transactions = []RawTransactionConfig{{CobID: 0x502, Payload: []byte{1}}}
+		require.ErrorContains(t, cfg.Validate(), `raw transaction "0x502.01": timeout`)
+	})
 }
 
 func TestConfig_Validate_EmptyInterface(t *testing.T) {

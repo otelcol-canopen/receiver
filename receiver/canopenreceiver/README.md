@@ -268,7 +268,7 @@ Used by `pdo[].fields[]`, `sdo.sniff.objects[].fields[]`,
 
 | Field | Type | Description |
 |---|---|---|
-| `name` | string | Optional metric name and structured log body key. If omitted, the receiver generates a name from the source address, field bit offset, and field position. |
+| `name` | string | Optional metric name and structured log body key. If omitted, the receiver generates a name from the source address and field bit offset. All fields sharing an offset must have explicit names. |
 | `bit_offset` | int | 0-based, LSB-first bit offset into the payload. |
 | `type` | string | One of `bool`, `int8`, `int16`, `int32`, `int64`, `uint8`, `uint16`, `uint32`, `uint64`, `uint_auto`, `float32`, `float64`, `bytes`, `visible_string`. |
 | `byte_len` | int | For `bytes` and `visible_string`, omit it or set it to `0` to decode the remaining payload from `bit_offset`. A positive value retains fixed-length decoding. Omit for `uint_auto`; ignored for other numeric types. |
@@ -278,6 +278,10 @@ Used by `pdo[].fields[]`, `sdo.sniff.objects[].fields[]`,
 | `logs` | bool | Include this field's value in the group's structured log body map. Requires top-level `logs.enabled: true`. |
 | `metric_type` | `gauge`\|`sum` | Metric point type when emitting metrics (default `gauge`). |
 | `attributes` | map[string]string | Extra static attributes attached to every emitted data point/log record for this field. Log-side attributes from every field in the same group are merged into one record's `Attributes` (metadata) - not the body. |
+
+Receiver-generated `canopen.name`, `canopen.sdo.index`,
+`canopen.sdo.subindex`, and `canopen.cob_id` attributes take precedence over
+field attributes with the same keys when those receiver attributes are emitted.
 
 For variable-length `bytes` or `visible_string` fields, omit `byte_len`. This
 reads the remaining payload, including any padding or other fields; use an

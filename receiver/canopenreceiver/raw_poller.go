@@ -203,8 +203,8 @@ func (r *canopenReceiver) emitRawTransaction(transaction RawTransactionConfig, f
 	name := rawTransactionName(transaction)
 	bodyMap := make(map[string]any, len(transaction.Response.Fields))
 	logAttrs := map[string]any{"canopen.name": name, "canopen.cob_id": cobID}
-	for i, field := range transaction.Response.Fields {
-		nameOfField := fieldName(field, rawTransactionFieldPrefix(transaction), i)
+	for _, field := range transaction.Response.Fields {
+		nameOfField := fieldName(field, rawTransactionFieldPrefix(transaction))
 		value, err := codec.Decode(frame.Data, field.Type, field.BitOffset, field.ByteLen)
 		if err != nil {
 			if field.Type == codec.UintAuto {

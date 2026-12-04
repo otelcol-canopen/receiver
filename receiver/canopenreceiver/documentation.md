@@ -48,11 +48,11 @@ Names are optional for configured SDO objects, PDOs, raw messages,
 transactions, and fields. Unnamed objects use `0xINDEX:0xSUBINDEX`; PDOs
 use their COB-ID; raw messages use their COB-ID and sorted match conditions;
 transactions use the request COB-ID and payload. Unnamed fields use a
-source-specific metric/body key containing their bit offset and zero-based
-field position. Raw metric/body keys also include match conditions or request
-payload to distinguish sources sharing a COB-ID. Reordering unnamed fields
-changes their generated names. Configured names must still be unique where
-required, including against generated fallbacks.
+source-specific metric/body key containing their bit offset, independent of
+field order. Fields sharing an offset must have explicit names. Raw metric/body
+keys also include match conditions or request payload to distinguish sources
+sharing a COB-ID. Configured names must still be unique where required,
+including against generated fallbacks.
 
 ## Metrics
 
