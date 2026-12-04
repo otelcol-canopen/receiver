@@ -279,9 +279,9 @@ Used by `pdo[].fields[]`, `sdo.sniff.objects[].fields[]`,
 | `metric_type` | `gauge`\|`sum` | Metric point type when emitting metrics (default `gauge`). |
 | `attributes` | map[string]string | Extra static attributes attached to every emitted data point/log record for this field. Log-side attributes from every field in the same group are merged into one record's `Attributes` (metadata) - not the body. |
 
-Receiver-generated `canopen.name`, `canopen.sdo.index`,
-`canopen.sdo.subindex`, and `canopen.cob_id` attributes take precedence over
-field attributes with the same keys when those receiver attributes are emitted.
+Field attributes cannot use receiver-owned keys. The receiver rejects those
+configurations at startup; see [attribute conventions](documentation.md#attribute-conventions)
+for the reserved keys.
 
 For variable-length `bytes` or `visible_string` fields, omit `byte_len`. This
 reads the remaining payload, including any padding or other fields; use an

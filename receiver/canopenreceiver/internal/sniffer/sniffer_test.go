@@ -228,7 +228,6 @@ func TestSniffer_TypedSDOObject(t *testing.T) {
 func TestSniffer_SDOAttributesDistinguishObjects(t *testing.T) {
 	field := Field{
 		Name: "device.value", Type: codec.Uint8, EmitMetric: true, EmitLog: true,
-		Attributes: map[string]any{"canopen.sdo.index": 0, "canopen.sdo.subindex": 0},
 	}
 	s := New(Config{
 		InterfaceName: "can0",

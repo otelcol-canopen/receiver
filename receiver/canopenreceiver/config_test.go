@@ -74,6 +74,49 @@ func TestConfig_Validate_OK(t *testing.T) {
 	require.NoError(t, cfg.Validate())
 }
 
+func TestConfig_RejectsReceiverOwnedFieldAttributes(t *testing.T) {
+	keys := []string{
+		"network.interface.name", "canopen.node_id", "canopen.name",
+		"canopen.sdo.index", "canopen.sdo.subindex", "canopen.sdo.direction",
+		"canopen.sdo.operation", "canopen.cob_id", "canopen.nmt_state",
+		"canopen.emcy.error_code", "canopen.emcy.register", "canopen.raw.data",
+	}
+	sources := map[string]func(*Config, FieldConfig){
+		"pdo": func(cfg *Config, field FieldConfig) {
+			cfg.PDO[0].Fields = []FieldConfig{field}
+		},
+		"sdo sniff": func(cfg *Config, field FieldConfig) {
+			cfg.SDO.Sniff.Objects = []SDOObjectConfig{{NodeID: 1, Fields: []FieldConfig{field}}}
+		},
+		"sdo poll": func(cfg *Config, field FieldConfig) {
+			cfg.SDO.Poll.Objects = []SDOObjectConfig{{NodeID: 1, Fields: []FieldConfig{field}}}
+		},
+		"raw sniff": func(cfg *Config, field FieldConfig) {
+			cfg.Raw.Sniff.Messages = []RawMessageConfig{{CobID: 0x501, Fields: []FieldConfig{field}}}
+		},
+		"raw transaction": func(cfg *Config, field FieldConfig) {
+			cfg.Raw.Transactions = []RawTransactionConfig{{
+				CobID: 0x502, Payload: []byte{1}, Timeout: time.Second,
+				Response: RawResponseConfig{CobID: 0x503, Match: []RawMatchByte{{Value: 1}}, Fields: []FieldConfig{field}},
+			}}
+		},
+	}
+	for name, configure := range sources {
+		t.Run(name, func(t *testing.T) {
+			for _, key := range keys {
+				t.Run(key, func(t *testing.T) {
+					cfg := validBaseConfig()
+					configure(cfg, FieldConfig{Name: "signal", Type: codec.Uint8, Attributes: map[string]any{key: "x"}})
+					require.ErrorContains(t, cfg.Validate(), `attribute "`+key+`": key is reserved by the canopen receiver`)
+				})
+			}
+			cfg := validBaseConfig()
+			configure(cfg, FieldConfig{Name: "signal", Type: codec.Uint8, Attributes: map[string]any{"canopen.custom": "x", "intervention.type": 1}})
+			require.NoError(t, cfg.Validate())
+		})
+	}
+}
+
 func TestConfig_ValidateOptionalNamesAndFallbacks(t *testing.T) {
 	cfg := validBaseConfig()
 	cfg.PDO = []PDOConfig{{

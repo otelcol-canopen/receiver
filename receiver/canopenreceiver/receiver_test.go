@@ -462,7 +462,7 @@ func TestReceiver_RawTransactionAttributes(t *testing.T) {
 		Name: "read",
 		Response: RawResponseConfig{Fields: []FieldConfig{{
 			Name: "device.value", Type: codec.Uint8, Logs: true, Metrics: true,
-			Attributes: map[string]any{"source": "raw", "canopen.cob_id": "wrong"},
+			Attributes: map[string]any{"source": "raw"},
 		}}},
 	}
 	for _, id := range []uint32{0x501, 0x502} {

@@ -15,8 +15,9 @@ multiple collectors or buses.
 SDO index/subindex and raw COB-ID identify the measurement or event, not the
 resource. They appear on SDO and raw metric data points and log records.
 For SDOs, index and subindex are integers; raw COB-IDs are hexadecimal strings.
-The receiver-generated `canopen.name`, SDO index/subindex, and raw COB-ID
-take precedence over configured field attributes with the same keys.
+Field `attributes` cannot use any of the receiver-owned keys listed below,
+including the resource attribute `network.interface.name`. Configuration
+validation rejects conflicting keys, regardless of which signal is enabled.
 
 
 
@@ -37,6 +38,9 @@ attribute registry:
 | `canopen.nmt_state` | Node state in a heartbeat change log. |
 | `canopen.emcy.error_code`, `canopen.emcy.register` | Emergency code and error register. |
 | `canopen.raw.data` | Hexadecimal frame payload; on raw metrics this may have high cardinality. |
+
+All keys in the table and `network.interface.name` are reserved by the receiver
+and cannot be set in field `attributes`. Other custom keys remain available.
 
 `canopen.name` is an application-specific attribute, not the OpenTelemetry
 EventName field. The latter identifies a fixed event class, not an individual

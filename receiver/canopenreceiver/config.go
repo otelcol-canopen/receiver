@@ -78,7 +78,7 @@ type FieldConfig struct {
 	// to gauge.
 	MetricType MetricType `mapstructure:"metric_type"`
 
-	// Attributes are additional static resource/datapoint attributes
+	// Attributes are additional static datapoint/log record attributes
 	// attached to every emitted metric data point / log record for this
 	// field. Values may be strings, bools, or numbers; numeric YAML
 	// scalars are preserved as numeric OTLP attributes (see
@@ -212,7 +212,22 @@ func validateFields(fields []FieldConfig, scope, prefix string) error {
 	return nil
 }
 
-// validateStaticAttributes checks that each configured attribute value has a
+var receiverAttributeKeys = map[string]struct{}{
+	"network.interface.name":  {},
+	"canopen.node_id":         {},
+	"canopen.name":            {},
+	"canopen.sdo.index":       {},
+	"canopen.sdo.subindex":    {},
+	"canopen.sdo.direction":   {},
+	"canopen.sdo.operation":   {},
+	"canopen.cob_id":          {},
+	"canopen.nmt_state":       {},
+	"canopen.emcy.error_code": {},
+	"canopen.emcy.register":   {},
+	"canopen.raw.data":        {},
+}
+
+// validateStaticAttributes checks reserved keys and that each attribute value has a
 // type the confmap YAML decoder can actually produce: string, bool, int
 // (the platform word size; only used for values that fit in it), int64
 // (larger signed values, notably on 32-bit builds), uint64 (positive values
@@ -222,6 +237,9 @@ func validateFields(fields []FieldConfig, scope, prefix string) error {
 // are accepted here.
 func validateStaticAttributes(scope string, attrs map[string]any) error {
 	for key, value := range attrs {
+		if _, reserved := receiverAttributeKeys[key]; reserved {
+			return fmt.Errorf("%s attribute %q: key is reserved by the canopen receiver", scope, key)
+		}
 		switch value := value.(type) {
 		case string, bool, int, int64, float64:
 		case uint64:
