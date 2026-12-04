@@ -26,7 +26,7 @@ const (
 // batch.
 type MetricPoint struct {
 	// ResourceAttrs identify the CAN interface/node this value came from
-	// (e.g. "canopen.interface", "canopen.node_id").
+	// (e.g. "network.interface.name", "canopen.node_id").
 	ResourceAttrs map[string]string
 	Name          string
 	Unit          string

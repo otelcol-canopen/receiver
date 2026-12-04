@@ -87,6 +87,7 @@ type PDODef struct {
 // fields to decode from the completed transfer payload. Multiple Fields
 // decode a struct from one object.
 type SDOObjectDef struct {
+	Name     string
 	NodeID   uint8
 	Index    uint16
 	SubIndex uint8
@@ -255,7 +256,7 @@ func (s *Sniffer) HandleFrame(f cantransport.Frame, metrics *emit.MetricsBuilder
 }
 
 func (s *Sniffer) resourceAttrs() map[string]string {
-	return map[string]string{"canopen.interface": s.cfg.InterfaceName}
+	return map[string]string{"network.interface.name": s.cfg.InterfaceName}
 }
 
 // handleRaw emits a matched frame. If the CobID has one or more RawMessages
@@ -278,6 +279,7 @@ func (s *Sniffer) handleRaw(f cantransport.Frame, metrics *emit.MetricsBuilder, 
 		"canopen.raw.data": fmt.Sprintf("%X", f.Data),
 	}
 	logAttrs := map[string]any{
+		"canopen.name":     fmt.Sprintf("0x%03X", f.ID),
 		"canopen.cob_id":   fmt.Sprintf("0x%03X", f.ID),
 		"canopen.raw.data": fmt.Sprintf("%X", f.Data),
 	}
@@ -361,6 +363,9 @@ func (s *Sniffer) emitFields(fields []Field, data []byte, sizeInvalid bool, reso
 		for k, v := range metricAttrs {
 			logAttrs[k] = v
 		}
+		if name, ok := contextAttrs["canopen.name"]; ok {
+			logAttrs["canopen.name"] = name
+		}
 		record := emit.LogRecord{
 			ResourceAttrs: resourceAttrs,
 			Severity:      plog.SeverityNumberInfo,
@@ -385,7 +390,7 @@ func (s *Sniffer) handleRawMessage(msg RawMessageDef, f cantransport.Frame, metr
 	attrs := s.resourceAttrs()
 	cobID := fmt.Sprintf("0x%03X", f.ID)
 	s.emitFields(msg.Fields, f.Data, false, attrs,
-		map[string]any{"canopen.raw.message": msg.Name, "canopen.cob_id": cobID},
+		map[string]any{"canopen.name": msg.Name, "canopen.cob_id": cobID},
 		map[string]any{"canopen.cob_id": cobID},
 		fmt.Sprintf("canopen raw message %s decoded", msg.Name),
 		metrics, logs)
@@ -394,7 +399,7 @@ func (s *Sniffer) handleRawMessage(msg RawMessageDef, f cantransport.Frame, metr
 func (s *Sniffer) handlePDO(pdo PDODef, f cantransport.Frame, metrics *emit.MetricsBuilder, logs *emit.LogsBuilder) {
 	attrs := s.resourceAttrs()
 	s.emitFields(pdo.Fields, f.Data, false, attrs,
-		map[string]any{"canopen.pdo.name": pdo.Name}, nil,
+		map[string]any{"canopen.name": pdo.Name}, nil,
 		fmt.Sprintf("canopen pdo %s decoded", pdo.Name),
 		metrics, logs)
 }
@@ -425,6 +430,7 @@ func (s *Sniffer) handleHeartbeat(nodeID uint8, f cantransport.Frame, metrics *e
 			Severity:      plog.SeverityNumberInfo,
 			Body:          fmt.Sprintf("canopen node %d NMT state changed to %s", nodeID, state),
 			Attributes: map[string]any{
+				"canopen.name":      "canopen.node.nmt_state",
 				"canopen.nmt_state": state.String(),
 			},
 		})
@@ -496,6 +502,7 @@ func (s *Sniffer) handleEMCY(nodeID uint8, f cantransport.Frame, logs *emit.Logs
 				nodeID, errCode, emcyErrorCodeDescription(errCode), errReg,
 			),
 			Attributes: map[string]any{
+				"canopen.name":            "canopen.node.emcy",
 				"canopen.emcy.error_code": int(errCode),
 				"canopen.emcy.register":   int(errReg),
 			},
@@ -526,7 +533,12 @@ func (s *Sniffer) emitTypedSDO(event sdoobserver.Event, metrics *emit.MetricsBui
 	}
 	attrs := s.resourceAttrs()
 	attrs["canopen.node_id"] = fmt.Sprintf("%d", event.NodeID)
+	name := object.Name
+	if name == "" {
+		name = fmt.Sprintf("0x%04X:0x%02X", event.Index, event.SubIndex)
+	}
 	contextAttrs := map[string]any{
+		"canopen.name":          name,
 		"canopen.sdo.index":     int(event.Index),
 		"canopen.sdo.subindex":  int(event.SubIndex),
 		"canopen.sdo.direction": string(event.Direction),

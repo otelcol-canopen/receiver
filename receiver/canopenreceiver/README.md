@@ -158,6 +158,7 @@ so there's nothing a hex catch-all would add.
 | Field | Type | Description |
 |---|---|---|
 | `sdo.sniff.objects[]` | list | Optional typed object definitions. Matching completed SDO transfers are decoded using the declared fields and emitted as named metrics/logs. |
+| `sdo.sniff.objects[].name` | string | Optional object name for logs; defaults to the index and subindex. |
 | `sdo.sniff.objects[].node_id` | int (1-127) | Node ID of the object. |
 | `sdo.sniff.objects[].index` / `.sub_index` | int | Object dictionary address. |
 | `sdo.sniff.objects[].fields[]` | list | One or more fields to decode from the completed transfer's payload; see [Field reference](#field-reference). Multiple entries decode a struct from one object. |
@@ -211,7 +212,7 @@ request/response polling.
 | `raw.sniff.metrics` / `.logs` | bool | Passively capture frames on `raw.sniff.cob_ids[]` with no protocol decoding. Emits one `canopen.raw.frames` sum point and/or one log per matched frame, carrying the raw hex payload. |
 | `raw.sniff.cob_ids[]` | list of int | Exact 11-bit standard COB-IDs to capture raw. Useful for vendor/proprietary traffic (e.g. a service-tool protocol) that isn't standard CANopen SDO/PDO framing; decoding such payloads is expected to happen downstream, outside this receiver. A COB-ID listed here takes raw-capture precedence over any other sniffing feature that would otherwise handle it. |
 | `raw.sniff.messages[]` | list | Optional declarative decoding of fixed-layout vendor frames on a raw COB-ID, so many vendor protocols don't need a separate downstream processor. A COB-ID referenced by any entry here is automatically raw-captured; you don't also need to list it in `raw.sniff.cob_ids[]`. |
-| `raw.sniff.messages[].name` | string | Identifies the message in logs/errors. |
+| `raw.sniff.messages[].name` | string | Optional name identifying the message in logs/errors; defaults to the COB-ID and match conditions. |
 | `raw.sniff.messages[].cob_id` | int | The CAN arbitration ID this message is sent on. |
 | `raw.sniff.messages[].match[]` | list | Optional byte-equality conditions used to discriminate this message shape from others sharing the same COB-ID (e.g. a vendor command word echoed in the first bytes of the payload). All entries are ANDed. If omitted, the message matches every frame on `cob_id`. |
 | `raw.sniff.messages[].match[].byte_offset` | int (0-7) | Zero-based byte offset into the frame payload to compare. |
@@ -226,7 +227,7 @@ the request payload, response matching, schedule, retries, and response fields.
 
 | Field | Type | Description |
 |---|---|---|
-| `name` | string | Transaction name used in emitted logs. |
+| `name` | string | Optional transaction name used in emitted logs; defaults to the request COB-ID and payload. |
 | `cob_id` | int | Request CAN COB-ID. |
 | `payload` | list | Request payload, up to 8 bytes. |
 | `mode` | string | `once` or `interval`; omitted mode infers `interval` when `interval` is set, otherwise `once`. |
@@ -255,7 +256,7 @@ generic raw-hex capture described above (if `raw.sniff.metrics` or
 | Field | Type | Description |
 |---|---|---|
 | `pdo[]` | list | User-defined PDOs (or any fixed-COB-ID frame) to decode. |
-| `pdo[].name` | string | Identifies the PDO in logs/errors. |
+| `pdo[].name` | string | Optional name identifying the PDO in logs/errors; defaults to its COB-ID. |
 | `pdo[].cob_id` | int | The CAN arbitration ID this PDO is sent on. |
 | `pdo[].fields[]` | list | Fields to decode from this PDO's payload; see [Field reference](#field-reference). Multiple entries decode a struct from one frame. |
 
@@ -267,7 +268,7 @@ Used by `pdo[].fields[]`, `sdo.sniff.objects[].fields[]`,
 
 | Field | Type | Description |
 |---|---|---|
-| `name` | string | Metric name (metric emission), and the key this field's value is stored under in the structured log body map (log emission). |
+| `name` | string | Optional metric name and structured log body key. If omitted, the receiver generates a name from the source address, field bit offset, and field position. |
 | `bit_offset` | int | 0-based, LSB-first bit offset into the payload. |
 | `type` | string | One of `bool`, `int8`, `int16`, `int32`, `int64`, `uint8`, `uint16`, `uint32`, `uint64`, `uint_auto`, `float32`, `float64`, `bytes`, `visible_string`. |
 | `byte_len` | int | For `bytes` and `visible_string`, omit it or set it to `0` to decode the remaining payload from `bit_offset`. A positive value retains fixed-length decoding. Omit for `uint_auto`; ignored for other numeric types. |
@@ -317,8 +318,8 @@ combined into a **single** structured log record, not one record per field
 structured data. The record's `Body` is a map keyed by each field's `name`
 (hex string for `bytes`, the string itself for `visible_string`, the
 scaled numeric value otherwise); `Attributes` carries only metadata about
-the record (e.g. `canopen.pdo.name`, `canopen.sdo.index`/`.subindex`,
-`canopen.raw.message`) plus each field's static `attributes:`, never the
+the record (e.g. `canopen.name`, `canopen.sdo.index`/`.subindex`)
+plus each field's static `attributes:`, never the
 decoded values themselves.
 
 ## Emitted telemetry

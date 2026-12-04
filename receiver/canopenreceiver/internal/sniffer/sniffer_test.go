@@ -1,6 +1,7 @@
 package sniffer
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 
@@ -54,7 +55,7 @@ func TestSniffer_PDO(t *testing.T) {
 
 	ld := logs.Emit()
 	lr := ld.ResourceLogs().At(0).ScopeLogs().At(0).LogRecords().At(0)
-	assert.Equal(t, "motor_tpdo1", lr.Attributes().AsRaw()["canopen.pdo.name"])
+	assert.Equal(t, "motor_tpdo1", lr.Attributes().AsRaw()["canopen.name"])
 	assert.Equal(t, "x", lr.Attributes().AsRaw()["axis"])
 	assert.Equal(t, int64(200), lr.Attributes().AsRaw()["priority"])
 	assert.InDelta(t, 100.0, lr.Body().Double(), 0.001)
@@ -99,8 +100,8 @@ func TestSniffer_Heartbeat_StateChangeLogging(t *testing.T) {
 	require.False(t, logs.Empty())
 	ld := logs.Emit()
 	assert.Equal(t, 1, ld.ResourceLogs().Len())
-	assert.Equal(t, map[string]any{"canopen.interface": "can0", "canopen.node_id": "1"}, ld.ResourceLogs().At(0).Resource().Attributes().AsRaw())
-	assert.Equal(t, map[string]any{"canopen.nmt_state": "operational"}, ld.ResourceLogs().At(0).ScopeLogs().At(0).LogRecords().At(0).Attributes().AsRaw())
+	assert.Equal(t, map[string]any{"network.interface.name": "can0", "canopen.node_id": "1"}, ld.ResourceLogs().At(0).Resource().Attributes().AsRaw())
+	assert.Equal(t, map[string]any{"canopen.name": "canopen.node.nmt_state", "canopen.nmt_state": "operational"}, ld.ResourceLogs().At(0).ScopeLogs().At(0).LogRecords().At(0).Attributes().AsRaw())
 
 	metrics.Emit() // reset
 
@@ -123,8 +124,8 @@ func TestSniffer_EMCY(t *testing.T) {
 	ld := logs.Emit()
 	lr := ld.ResourceLogs().At(0).ScopeLogs().At(0).LogRecords().At(0)
 	assert.Contains(t, lr.Body().Str(), "0x2310")
-	assert.Equal(t, map[string]any{"canopen.interface": "can0", "canopen.node_id": "2"}, ld.ResourceLogs().At(0).Resource().Attributes().AsRaw())
-	assert.Equal(t, map[string]any{"canopen.emcy.error_code": int64(0x2310), "canopen.emcy.register": int64(1)}, lr.Attributes().AsRaw())
+	assert.Equal(t, map[string]any{"network.interface.name": "can0", "canopen.node_id": "2"}, ld.ResourceLogs().At(0).Resource().Attributes().AsRaw())
+	assert.Equal(t, map[string]any{"canopen.name": "canopen.node.emcy", "canopen.emcy.error_code": int64(0x2310), "canopen.emcy.register": int64(1)}, lr.Attributes().AsRaw())
 }
 
 func TestSniffer_SDOAbortProducesNoEmission(t *testing.T) {
@@ -245,7 +246,7 @@ func TestSniffer_SDOAttributesDistinguishObjects(t *testing.T) {
 	md := metrics.Emit()
 	require.Equal(t, 1, md.ResourceMetrics().Len())
 	rm := md.ResourceMetrics().At(0)
-	assert.Equal(t, map[string]any{"canopen.interface": "can0", "canopen.node_id": "1"}, rm.Resource().Attributes().AsRaw())
+	assert.Equal(t, map[string]any{"network.interface.name": "can0", "canopen.node_id": "1"}, rm.Resource().Attributes().AsRaw())
 	points := rm.ScopeMetrics().At(0).Metrics().At(0).Gauge().DataPoints()
 	require.Equal(t, 2, points.Len())
 	for i := 0; i < 2; i++ {
@@ -255,11 +256,12 @@ func TestSniffer_SDOAttributesDistinguishObjects(t *testing.T) {
 	ld := logs.Emit()
 	require.Equal(t, 1, ld.ResourceLogs().Len())
 	rl := ld.ResourceLogs().At(0)
-	assert.Equal(t, map[string]any{"canopen.interface": "can0", "canopen.node_id": "1"}, rl.Resource().Attributes().AsRaw())
+	assert.Equal(t, map[string]any{"network.interface.name": "can0", "canopen.node_id": "1"}, rl.Resource().Attributes().AsRaw())
 	records := rl.ScopeLogs().At(0).LogRecords()
 	require.Equal(t, 2, records.Len())
 	for i := 0; i < 2; i++ {
 		assert.Equal(t, map[string]any{
+			"canopen.name":      fmt.Sprintf("0x%04X:0x%02X", 0x2001+i, 1+i),
 			"canopen.sdo.index": int64(0x2001 + i), "canopen.sdo.subindex": int64(1 + i),
 			"canopen.sdo.direction": "server_to_client", "canopen.sdo.operation": "upload",
 		}, records.At(i).Attributes().AsRaw())
@@ -482,14 +484,15 @@ func TestSniffer_RawCapture(t *testing.T) {
 	md := metrics.Emit()
 	metric := md.ResourceMetrics().At(0).ScopeMetrics().At(0).Metrics().At(0)
 	assert.Equal(t, "canopen.raw.frames", metric.Name())
-	assert.Equal(t, map[string]any{"canopen.interface": "can0"}, md.ResourceMetrics().At(0).Resource().Attributes().AsRaw())
+	assert.Equal(t, map[string]any{"network.interface.name": "can0"}, md.ResourceMetrics().At(0).Resource().Attributes().AsRaw())
 	assert.Equal(t, "0x50E", metric.Sum().DataPoints().At(0).Attributes().AsRaw()["canopen.cob_id"])
 
 	ld := logs.Emit()
-	assert.Equal(t, map[string]any{"canopen.interface": "can0"}, ld.ResourceLogs().At(0).Resource().Attributes().AsRaw())
+	assert.Equal(t, map[string]any{"network.interface.name": "can0"}, ld.ResourceLogs().At(0).Resource().Attributes().AsRaw())
 	records := ld.ResourceLogs().At(0).ScopeLogs().At(0).LogRecords()
 	require.Equal(t, 1, records.Len())
 	assert.Equal(t, "0x50E", records.At(0).Attributes().AsRaw()["canopen.cob_id"])
+	assert.Equal(t, "0x50E", records.At(0).Attributes().AsRaw()["canopen.name"])
 	assert.Equal(t, "0880010203040506", strings.ToLower(records.At(0).Attributes().AsRaw()["canopen.raw.data"].(string)))
 }
 
@@ -547,13 +550,13 @@ func TestSniffer_RawMessage_DecodesDeclaredSignals(t *testing.T) {
 	assert.Equal(t, "raw.fw_part_no", metric.Name())
 	assert.Equal(t, float64(7715102), metric.Gauge().DataPoints().At(0).DoubleValue())
 	assert.Equal(t, "0x50E", metric.Gauge().DataPoints().At(0).Attributes().AsRaw()["canopen.cob_id"])
-	assert.Equal(t, map[string]any{"canopen.interface": "can0"}, md.ResourceMetrics().At(0).Resource().Attributes().AsRaw())
+	assert.Equal(t, map[string]any{"network.interface.name": "can0"}, md.ResourceMetrics().At(0).Resource().Attributes().AsRaw())
 
 	ld := logs.Emit()
-	assert.Equal(t, map[string]any{"canopen.interface": "can0"}, ld.ResourceLogs().At(0).Resource().Attributes().AsRaw())
+	assert.Equal(t, map[string]any{"network.interface.name": "can0"}, ld.ResourceLogs().At(0).Resource().Attributes().AsRaw())
 	records := ld.ResourceLogs().At(0).ScopeLogs().At(0).LogRecords()
 	require.Equal(t, 1, records.Len())
-	assert.Equal(t, "raw.read_part_no", records.At(0).Attributes().AsRaw()["canopen.raw.message"])
+	assert.Equal(t, "raw.read_part_no", records.At(0).Attributes().AsRaw()["canopen.name"])
 	assert.Equal(t, "0x50E", records.At(0).Attributes().AsRaw()["canopen.cob_id"])
 	assert.InDelta(t, 3.0, records.At(0).Body().Double(), 0.001)
 }

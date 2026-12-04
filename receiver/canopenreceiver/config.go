@@ -11,6 +11,8 @@ import (
 	"fmt"
 	"math"
 	"reflect"
+	"sort"
+	"strings"
 	"time"
 
 	"go.opentelemetry.io/collector/component"
@@ -84,10 +86,75 @@ type FieldConfig struct {
 	Attributes map[string]any `mapstructure:"attributes"`
 }
 
-func (s *FieldConfig) validate(scope string) error {
-	if s.Name == "" {
-		return fmt.Errorf("%s: name must not be empty", scope)
+func fieldName(field FieldConfig, prefix string, position int) string {
+	if field.Name != "" {
+		return field.Name
 	}
+	return fmt.Sprintf("%s.bit_%d.field_%d", prefix, field.BitOffset, position)
+}
+
+func pdoName(p PDOConfig) string {
+	if p.Name != "" {
+		return p.Name
+	}
+	return fmt.Sprintf("0x%03X", p.CobID)
+}
+
+func pdoFieldPrefix(cobID uint32) string {
+	return fmt.Sprintf("canopen.pdo.cob_%03x", cobID)
+}
+
+func sdoName(s SDOObjectConfig) string {
+	if s.Name != "" {
+		return s.Name
+	}
+	return fmt.Sprintf("0x%04X:0x%02X", s.Index, s.SubIndex)
+}
+
+func sdoFieldPrefix(index uint16, subindex uint8) string {
+	return fmt.Sprintf("canopen.sdo.index_%04x.subindex_%02x", index, subindex)
+}
+
+func rawMessageSelector(r RawMessageConfig) string {
+	matches := make([]string, 0, len(r.Match))
+	for _, match := range r.Match {
+		matches = append(matches, fmt.Sprintf("%d_%02x", match.ByteOffset, match.Value))
+	}
+	sort.Strings(matches)
+	return strings.Join(matches, ".")
+}
+
+func rawMessageName(r RawMessageConfig) string {
+	if r.Name != "" {
+		return r.Name
+	}
+	name := fmt.Sprintf("0x%03X", r.CobID)
+	if selector := rawMessageSelector(r); selector != "" {
+		name += ".match." + selector
+	}
+	return name
+}
+
+func rawMessageFieldPrefix(r RawMessageConfig) string {
+	prefix := fmt.Sprintf("canopen.raw.cob_%03x", r.CobID)
+	if selector := rawMessageSelector(r); selector != "" {
+		prefix += ".match." + selector
+	}
+	return prefix
+}
+
+func rawTransactionName(r RawTransactionConfig) string {
+	if r.Name != "" {
+		return r.Name
+	}
+	return fmt.Sprintf("0x%03X.%X", r.CobID, r.Payload)
+}
+
+func rawTransactionFieldPrefix(r RawTransactionConfig) string {
+	return fmt.Sprintf("canopen.raw.transaction.cob_%03x.request_%x", r.CobID, r.Payload)
+}
+
+func (s *FieldConfig) validate(scope string) error {
 	if s.BitOffset < 0 {
 		return fmt.Errorf("%s %q: bit_offset must be >= 0", scope, s.Name)
 	}
@@ -158,9 +225,6 @@ type PDOConfig struct {
 }
 
 func (p *PDOConfig) validate() error {
-	if p.Name == "" {
-		return errors.New("pdo: name must not be empty")
-	}
 	if p.CobID == 0 || p.CobID > 0x1FFFFFFF {
 		return fmt.Errorf("pdo %q: cob_id 0x%X out of range", p.Name, p.CobID)
 	}
@@ -172,10 +236,11 @@ func (p *PDOConfig) validate() error {
 		if err := p.Fields[i].validate(fmt.Sprintf("pdo %q field", p.Name)); err != nil {
 			return err
 		}
-		if _, dup := seen[p.Fields[i].Name]; dup {
-			return fmt.Errorf("pdo %q: duplicate field name %q", p.Name, p.Fields[i].Name)
+		name := fieldName(p.Fields[i], pdoFieldPrefix(p.CobID), i)
+		if _, dup := seen[name]; dup {
+			return fmt.Errorf("pdo %q: duplicate field name %q", p.Name, name)
 		}
-		seen[p.Fields[i].Name] = struct{}{}
+		seen[name] = struct{}{}
 	}
 	return nil
 }
@@ -197,6 +262,7 @@ func (s *SimpleEventConfig) validate(name string) error {
 // Multiple Fields entries decode a struct - e.g. a multi-field CANopen
 // record - from one object; a single entry decodes a plain scalar object.
 type SDOObjectConfig struct {
+	Name     string        `mapstructure:"name"`
 	NodeID   uint8         `mapstructure:"node_id"`
 	Index    uint16        `mapstructure:"index"`
 	SubIndex uint8         `mapstructure:"sub_index"`
@@ -215,10 +281,11 @@ func (s *SDOObjectConfig) validate(scope string) error {
 		if err := s.Fields[i].validate(scope + " field"); err != nil {
 			return err
 		}
-		if _, dup := seen[s.Fields[i].Name]; dup {
-			return fmt.Errorf("%s: duplicate field name %q", scope, s.Fields[i].Name)
+		name := fieldName(s.Fields[i], sdoFieldPrefix(s.Index, s.SubIndex), i)
+		if _, dup := seen[name]; dup {
+			return fmt.Errorf("%s: duplicate field name %q", scope, name)
 		}
-		seen[s.Fields[i].Name] = struct{}{}
+		seen[name] = struct{}{}
 	}
 	return nil
 }
@@ -290,10 +357,11 @@ func validatePDOs(pdos []PDOConfig) error {
 		if err := pdos[i].validate(); err != nil {
 			return err
 		}
-		if _, dup := seen[pdos[i].Name]; dup {
-			return fmt.Errorf("pdo: duplicate pdo name %q", pdos[i].Name)
+		name := pdoName(pdos[i])
+		if _, dup := seen[name]; dup {
+			return fmt.Errorf("pdo: duplicate pdo name %q", name)
 		}
-		seen[pdos[i].Name] = struct{}{}
+		seen[name] = struct{}{}
 		if _, dup := cobIDs[pdos[i].CobID]; dup {
 			return fmt.Errorf("pdo: duplicate cob_id 0x%X", pdos[i].CobID)
 		}
@@ -383,7 +451,7 @@ func (s *SDOConfig) validate() error {
 		passiveObjects[sdoObjectKey(object)] = object
 	}
 	for i, object := range s.Poll.Objects {
-		if passive, exists := passiveObjects[sdoObjectKey(object)]; exists && !reflect.DeepEqual(passive.Fields, object.Fields) {
+		if passive, exists := passiveObjects[sdoObjectKey(object)]; exists && (!reflect.DeepEqual(passive.Fields, object.Fields) || sdoName(passive) != sdoName(object)) {
 			return fmt.Errorf("sdo.poll.objects[%d]: configuration conflicts with passive object %s", i, sdoObjectKey(object))
 		}
 	}
@@ -437,9 +505,6 @@ func (t RawTransactionConfig) effectiveMode() string {
 }
 
 func (r *RawMessageConfig) validate() error {
-	if r.Name == "" {
-		return errors.New("raw.sniff.messages: name must not be empty")
-	}
 	if r.CobID == 0 || r.CobID > 0x7FF {
 		return fmt.Errorf("raw message %q: cob_id 0x%X out of range for an 11-bit standard COB-ID", r.Name, r.CobID)
 	}
@@ -456,10 +521,11 @@ func (r *RawMessageConfig) validate() error {
 		if err := r.Fields[i].validate(fmt.Sprintf("raw message %q field", r.Name)); err != nil {
 			return err
 		}
-		if _, dup := seen[r.Fields[i].Name]; dup {
-			return fmt.Errorf("raw message %q: duplicate field name %q", r.Name, r.Fields[i].Name)
+		name := fieldName(r.Fields[i], rawMessageFieldPrefix(*r), i)
+		if _, dup := seen[name]; dup {
+			return fmt.Errorf("raw message %q: duplicate field name %q", r.Name, name)
 		}
-		seen[r.Fields[i].Name] = struct{}{}
+		seen[name] = struct{}{}
 	}
 	return nil
 }
@@ -505,10 +571,11 @@ func (r *RawFrameConfig) validate() error {
 		if err := r.Messages[i].validate(); err != nil {
 			return fmt.Errorf("raw.sniff.messages[%d]: %w", i, err)
 		}
-		if _, dup := seenNames[r.Messages[i].Name]; dup {
-			return fmt.Errorf("raw.sniff.messages: duplicate name %q", r.Messages[i].Name)
+		name := rawMessageName(r.Messages[i])
+		if _, dup := seenNames[name]; dup {
+			return fmt.Errorf("raw.sniff.messages: duplicate name %q", name)
 		}
-		seenNames[r.Messages[i].Name] = struct{}{}
+		seenNames[name] = struct{}{}
 	}
 	return nil
 }
@@ -521,7 +588,7 @@ type RawResponseConfig struct {
 	Fields []FieldConfig  `mapstructure:"fields"`
 }
 
-func (r *RawResponseConfig) validate(scope string) error {
+func (r *RawResponseConfig) validate(scope, fieldPrefix string) error {
 	if r.CobID == 0 || r.CobID > 0x7FF {
 		return fmt.Errorf("%s.response: cob_id 0x%X out of range for an 11-bit standard COB-ID", scope, r.CobID)
 	}
@@ -541,10 +608,11 @@ func (r *RawResponseConfig) validate(scope string) error {
 		if err := r.Fields[i].validate(scope + ".response field"); err != nil {
 			return err
 		}
-		if _, dup := seen[r.Fields[i].Name]; dup {
-			return fmt.Errorf("%s.response: duplicate field name %q", scope, r.Fields[i].Name)
+		name := fieldName(r.Fields[i], fieldPrefix, i)
+		if _, dup := seen[name]; dup {
+			return fmt.Errorf("%s.response: duplicate field name %q", scope, name)
 		}
-		seen[r.Fields[i].Name] = struct{}{}
+		seen[name] = struct{}{}
 	}
 	return nil
 }
@@ -565,9 +633,6 @@ type RawTransactionConfig struct {
 }
 
 func (r *RawTransactionConfig) validate() error {
-	if r.Name == "" {
-		return errors.New("raw.transactions: name must not be empty")
-	}
 	if r.CobID == 0 || r.CobID > 0x7FF {
 		return fmt.Errorf("raw transaction %q: cob_id 0x%X out of range", r.Name, r.CobID)
 	}
@@ -604,7 +669,7 @@ func (r *RawTransactionConfig) validate() error {
 	if r.effectiveMode() == "once" && r.Retry && r.MaxRetries == nil {
 		return fmt.Errorf("raw transaction %q: max_retries is required when retry is enabled in once mode", r.Name)
 	}
-	return r.Response.validate(fmt.Sprintf("raw transaction %q", r.Name))
+	return r.Response.validate(fmt.Sprintf("raw transaction %q", rawTransactionName(*r)), rawTransactionFieldPrefix(*r))
 }
 
 // RawConfig groups non-CANopen (vendor/proprietary) CAN traffic config.
@@ -623,10 +688,11 @@ func (r *RawConfig) validate() error {
 		if err := r.Transactions[i].validate(); err != nil {
 			return fmt.Errorf("raw.transactions[%d]: %w", i, err)
 		}
-		if _, dup := seenNames[r.Transactions[i].Name]; dup {
-			return fmt.Errorf("raw.transactions: duplicate name %q", r.Transactions[i].Name)
+		name := rawTransactionName(r.Transactions[i])
+		if _, dup := seenNames[name]; dup {
+			return fmt.Errorf("raw.transactions: duplicate name %q", name)
 		}
-		seenNames[r.Transactions[i].Name] = struct{}{}
+		seenNames[name] = struct{}{}
 		// Multiple transactions can legitimately share one request cob_id
 		// (cob_id, payload) pair identifies a genuine duplicate.
 		requestKey := fmt.Sprintf("0x%X:%X", r.Transactions[i].CobID, r.Transactions[i].Payload)

@@ -10,9 +10,9 @@ import (
 func TestBuildersGroupByAllResourceAttributes(t *testing.T) {
 	metrics, logs := NewMetricsBuilder(), NewLogsBuilder()
 	for _, attrs := range []map[string]string{
-		{"canopen.interface": "can0", "extra": "first"},
-		{"canopen.interface": "can0", "extra": "second"},
-		{"extra": "first", "canopen.interface": "can0"},
+		{"network.interface.name": "can0", "extra": "first"},
+		{"network.interface.name": "can0", "extra": "second"},
+		{"extra": "first", "network.interface.name": "can0"},
 	} {
 		metrics.Add(MetricPoint{ResourceAttrs: attrs, Name: "value"})
 		logs.Add(LogRecord{ResourceAttrs: attrs})

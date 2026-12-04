@@ -471,7 +471,7 @@ func TestReceiver_RawTransactionAttributes(t *testing.T) {
 	md := r.metricsBuilder.Emit()
 	require.Equal(t, 1, md.ResourceMetrics().Len())
 	rm := md.ResourceMetrics().At(0)
-	assert.Equal(t, map[string]any{"canopen.interface": "vcan0"}, rm.Resource().Attributes().AsRaw())
+	assert.Equal(t, map[string]any{"network.interface.name": "vcan0"}, rm.Resource().Attributes().AsRaw())
 	points := rm.ScopeMetrics().At(0).Metrics().At(0).Gauge().DataPoints()
 	require.Equal(t, 2, points.Len())
 	assert.Equal(t, map[string]any{"canopen.cob_id": "0x501", "source": "raw"}, points.At(0).Attributes().AsRaw())
@@ -480,11 +480,79 @@ func TestReceiver_RawTransactionAttributes(t *testing.T) {
 	ld := r.logsBuilder.Emit()
 	require.Equal(t, 1, ld.ResourceLogs().Len())
 	rl := ld.ResourceLogs().At(0)
-	assert.Equal(t, map[string]any{"canopen.interface": "vcan0"}, rl.Resource().Attributes().AsRaw())
+	assert.Equal(t, map[string]any{"network.interface.name": "vcan0"}, rl.Resource().Attributes().AsRaw())
 	records := rl.ScopeLogs().At(0).LogRecords()
 	require.Equal(t, 2, records.Len())
-	assert.Equal(t, map[string]any{"canopen.cob_id": "0x501", "canopen.raw.transaction": "read", "source": "raw"}, records.At(0).Attributes().AsRaw())
-	assert.Equal(t, map[string]any{"canopen.cob_id": "0x502", "canopen.raw.transaction": "read", "source": "raw"}, records.At(1).Attributes().AsRaw())
+	assert.Equal(t, map[string]any{"canopen.cob_id": "0x501", "canopen.name": "read", "source": "raw"}, records.At(0).Attributes().AsRaw())
+	assert.Equal(t, map[string]any{"canopen.cob_id": "0x502", "canopen.name": "read", "source": "raw"}, records.At(1).Attributes().AsRaw())
+}
+
+func TestReceiver_OptionalNames(t *testing.T) {
+	cfg := createDefaultConfig().(*Config)
+	cfg.Interface = "vcan0"
+	cfg.PDO = []PDOConfig{{
+		CobID: 0x181, Fields: []FieldConfig{
+			{Type: codec.Uint8, Logs: true, Metrics: true},
+			{Type: codec.Uint8, Logs: true, Metrics: true},
+		},
+	}}
+	cfg.SDO.Sniff.Objects = []SDOObjectConfig{{
+		Name: "device.version", NodeID: 1, Index: 0x2001, SubIndex: 5,
+		Fields: []FieldConfig{{Type: codec.Uint8, Logs: true, Metrics: true}},
+	}}
+	cfg.Raw.Sniff.Messages = []RawMessageConfig{{
+		CobID: 0x501, Match: []RawMatchByte{{Value: 1}},
+		Fields: []FieldConfig{{Type: codec.Uint8, Logs: true, Metrics: true}},
+	}, {
+		CobID: 0x501, Match: []RawMatchByte{{Value: 2}},
+		Fields: []FieldConfig{{Type: codec.Uint8, Logs: true, Metrics: true}},
+	}}
+	require.NoError(t, cfg.Validate())
+	r := newCanopenReceiver(cfg, receivertest.NewNopSettings(metadata.Type), nil)
+	r.sniff.HandleFrame(cantransport.Frame{ID: 0x181, Data: []byte{3}}, r.metricsBuilder, r.logsBuilder)
+	r.sniff.HandleFrame(cantransport.Frame{ID: 0x601, Data: []byte{0x40, 0x01, 0x20, 5, 0, 0, 0, 0}}, r.metricsBuilder, r.logsBuilder)
+	r.sniff.HandleFrame(cantransport.Frame{ID: 0x581, Data: []byte{0x4F, 0x01, 0x20, 5, 7, 0, 0, 0}}, r.metricsBuilder, r.logsBuilder)
+	r.sniff.HandleFrame(cantransport.Frame{ID: 0x501, Data: []byte{1}}, r.metricsBuilder, r.logsBuilder)
+	r.sniff.HandleFrame(cantransport.Frame{ID: 0x501, Data: []byte{2}}, r.metricsBuilder, r.logsBuilder)
+
+	ld := r.logsBuilder.Emit()
+	require.Equal(t, 2, ld.ResourceLogs().Len())
+	records := ld.ResourceLogs().At(0).ScopeLogs().At(0).LogRecords()
+	require.Equal(t, 3, records.Len())
+	assert.Equal(t, "0x181", records.At(0).Attributes().AsRaw()["canopen.name"])
+	assert.Equal(t, map[string]any{
+		"canopen.pdo.cob_181.bit_0.field_0": float64(3),
+		"canopen.pdo.cob_181.bit_0.field_1": float64(3),
+	}, records.At(0).Body().Map().AsRaw())
+	assert.Equal(t, "0x501.match.0_01", records.At(1).Attributes().AsRaw()["canopen.name"])
+	assert.Equal(t, "0x501.match.0_02", records.At(2).Attributes().AsRaw()["canopen.name"])
+	assert.Equal(t, "device.version", ld.ResourceLogs().At(1).ScopeLogs().At(0).LogRecords().At(0).Attributes().AsRaw()["canopen.name"])
+
+	md := r.metricsBuilder.Emit()
+	require.Equal(t, 2, md.ResourceMetrics().Len())
+	metrics := md.ResourceMetrics().At(0).ScopeMetrics().At(0).Metrics()
+	require.Equal(t, 4, metrics.Len())
+	assert.Equal(t, "canopen.pdo.cob_181.bit_0.field_0", metrics.At(0).Name())
+	assert.Equal(t, "canopen.pdo.cob_181.bit_0.field_1", metrics.At(1).Name())
+	assert.Equal(t, "canopen.raw.cob_501.match.0_01.bit_0.field_0", metrics.At(2).Name())
+	assert.Equal(t, "canopen.raw.cob_501.match.0_02.bit_0.field_0", metrics.At(3).Name())
+	assert.Equal(t, "canopen.sdo.index_2001.subindex_05.bit_0.field_0", md.ResourceMetrics().At(1).ScopeMetrics().At(0).Metrics().At(0).Name())
+}
+
+func TestReceiver_UnnamedRawTransaction(t *testing.T) {
+	cfg := createDefaultConfig().(*Config)
+	cfg.Interface = "vcan0"
+	r := newCanopenReceiver(cfg, receivertest.NewNopSettings(metadata.Type), nil)
+	transaction := RawTransactionConfig{
+		CobID: 0x500, Payload: []byte{1, 2},
+		Response: RawResponseConfig{Fields: []FieldConfig{{Type: codec.Uint8, Logs: true, Metrics: true}}},
+	}
+	r.emitRawTransaction(transaction, cantransport.Frame{ID: 0x501, Data: []byte{42}})
+	record := r.logsBuilder.Emit().ResourceLogs().At(0).ScopeLogs().At(0).LogRecords().At(0)
+	assert.Equal(t, "0x500.0102", record.Attributes().AsRaw()["canopen.name"])
+	assert.Equal(t, float64(42), record.Body().Double())
+	metric := r.metricsBuilder.Emit().ResourceMetrics().At(0).ScopeMetrics().At(0).Metrics().At(0)
+	assert.Equal(t, "canopen.raw.transaction.cob_500.request_0102.bit_0.field_0", metric.Name())
 }
 
 func TestReceiver_RawTransactionPoll(t *testing.T) {
@@ -546,7 +614,7 @@ func TestReceiver_RawTransactionPoll(t *testing.T) {
 				recordCount += records.Len()
 				for recordIndex := 0; recordIndex < records.Len(); recordIndex++ {
 					record := records.At(recordIndex)
-					if record.Attributes().AsRaw()["canopen.raw.transaction"] == "device.firmware" {
+					if record.Attributes().AsRaw()["canopen.name"] == "device.firmware" {
 						transactionRecordFound = true
 					}
 				}
