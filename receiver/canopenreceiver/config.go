@@ -11,6 +11,8 @@ import (
 	"fmt"
 	"math"
 	"reflect"
+	"sort"
+	"strings"
 	"time"
 
 	"go.opentelemetry.io/collector/component"
@@ -76,7 +78,7 @@ type FieldConfig struct {
 	// to gauge.
 	MetricType MetricType `mapstructure:"metric_type"`
 
-	// Attributes are additional static resource/datapoint attributes
+	// Attributes are additional static datapoint/log record attributes
 	// attached to every emitted metric data point / log record for this
 	// field. Values may be strings, bools, or numbers; numeric YAML
 	// scalars are preserved as numeric OTLP attributes (see
@@ -84,45 +86,148 @@ type FieldConfig struct {
 	Attributes map[string]any `mapstructure:"attributes"`
 }
 
-func (s *FieldConfig) validate(scope string) error {
-	if s.Name == "" {
-		return fmt.Errorf("%s: name must not be empty", scope)
+func fieldName(field FieldConfig, prefix string) string {
+	if field.Name != "" {
+		return field.Name
 	}
+	return fmt.Sprintf("%s.bit_%d", prefix, field.BitOffset)
+}
+
+func pdoName(p PDOConfig) string {
+	if p.Name != "" {
+		return p.Name
+	}
+	return fmt.Sprintf("0x%03X", p.CobID)
+}
+
+func pdoFieldPrefix(cobID uint32) string {
+	return fmt.Sprintf("canopen.pdo.cob_%03x", cobID)
+}
+
+func sdoName(s SDOObjectConfig) string {
+	if s.Name != "" {
+		return s.Name
+	}
+	return fmt.Sprintf("0x%04X:0x%02X", s.Index, s.SubIndex)
+}
+
+func sdoFieldPrefix(index uint16, subindex uint8) string {
+	return fmt.Sprintf("canopen.sdo.index_%04x.subindex_%02x", index, subindex)
+}
+
+func rawMessageSelector(r RawMessageConfig) string {
+	matches := make([]string, 0, len(r.Match))
+	for _, match := range r.Match {
+		matches = append(matches, fmt.Sprintf("%d_%02x", match.ByteOffset, match.Value))
+	}
+	sort.Strings(matches)
+	return strings.Join(matches, ".")
+}
+
+func rawMessageName(r RawMessageConfig) string {
+	if r.Name != "" {
+		return r.Name
+	}
+	name := fmt.Sprintf("0x%03X", r.CobID)
+	if selector := rawMessageSelector(r); selector != "" {
+		name += ".match." + selector
+	}
+	return name
+}
+
+func rawMessageFieldPrefix(r RawMessageConfig) string {
+	prefix := fmt.Sprintf("canopen.raw.cob_%03x", r.CobID)
+	if selector := rawMessageSelector(r); selector != "" {
+		prefix += ".match." + selector
+	}
+	return prefix
+}
+
+func rawTransactionName(r RawTransactionConfig) string {
+	if r.Name != "" {
+		return r.Name
+	}
+	return fmt.Sprintf("0x%03X.%X", r.CobID, r.Payload)
+}
+
+func rawTransactionFieldPrefix(r RawTransactionConfig) string {
+	return fmt.Sprintf("canopen.raw.transaction.cob_%03x.request_%x", r.CobID, r.Payload)
+}
+
+func (s *FieldConfig) validate(scope, name string) error {
 	if s.BitOffset < 0 {
-		return fmt.Errorf("%s %q: bit_offset must be >= 0", scope, s.Name)
+		return fmt.Errorf("%s %q: bit_offset must be >= 0", scope, name)
 	}
 	if !s.Type.Valid() {
-		return fmt.Errorf("%s %q: unsupported type %q", scope, s.Name, s.Type)
+		return fmt.Errorf("%s %q: unsupported type %q", scope, name, s.Type)
 	}
 	if s.Type == codec.UintAuto {
 		if s.BitOffset%8 != 0 {
-			return fmt.Errorf("%s %q: bit_offset must be byte-aligned for uint_auto", scope, s.Name)
+			return fmt.Errorf("%s %q: bit_offset must be byte-aligned for uint_auto", scope, name)
 		}
 		if s.ByteLen != 0 {
-			return fmt.Errorf("%s %q: byte_len must be omitted for uint_auto", scope, s.Name)
+			return fmt.Errorf("%s %q: byte_len must be omitted for uint_auto", scope, name)
 		}
 	}
 	if s.Type == codec.Bytes || s.Type == codec.VisibleString {
 		if s.ByteLen < 0 {
-			return fmt.Errorf("%s %q: byte_len must be >= 0 for type %q", scope, s.Name, s.Type)
+			return fmt.Errorf("%s %q: byte_len must be >= 0 for type %q", scope, name, s.Type)
 		}
 		if s.BitOffset%8 != 0 {
-			return fmt.Errorf("%s %q: bit_offset must be byte-aligned for type %q", scope, s.Name, s.Type)
+			return fmt.Errorf("%s %q: bit_offset must be byte-aligned for type %q", scope, name, s.Type)
 		}
 		if s.Metrics {
-			return fmt.Errorf("%s %q: metrics is not supported for type %q; use logs instead", scope, s.Name, s.Type)
+			return fmt.Errorf("%s %q: metrics is not supported for type %q; use logs instead", scope, name, s.Type)
 		}
 	}
 	if err := s.MetricType.validate(); err != nil {
-		return fmt.Errorf("%s %q: %w", scope, s.Name, err)
+		return fmt.Errorf("%s %q: %w", scope, name, err)
 	}
-	if err := validateStaticAttributes(scope+" "+s.Name, s.Attributes); err != nil {
+	if err := validateStaticAttributes(scope+" "+name, s.Attributes); err != nil {
 		return err
 	}
 	return nil
 }
 
-// validateStaticAttributes checks that each configured attribute value has a
+func validateFields(fields []FieldConfig, scope, prefix string) error {
+	seen := make(map[string]struct{}, len(fields))
+	offsets := make(map[int]int, len(fields))
+	for _, field := range fields {
+		name := fieldName(field, prefix)
+		if err := field.validate(scope+" field", name); err != nil {
+			return err
+		}
+		offsets[field.BitOffset]++
+	}
+	for _, field := range fields {
+		if field.Name == "" && offsets[field.BitOffset] > 1 {
+			return fmt.Errorf("%s: fields sharing bit_offset %d must have explicit names", scope, field.BitOffset)
+		}
+		name := fieldName(field, prefix)
+		if _, dup := seen[name]; dup {
+			return fmt.Errorf("%s: duplicate field name %q", scope, name)
+		}
+		seen[name] = struct{}{}
+	}
+	return nil
+}
+
+var receiverAttributeKeys = map[string]struct{}{
+	"network.interface.name":  {},
+	"canopen.node_id":         {},
+	"canopen.name":            {},
+	"canopen.sdo.index":       {},
+	"canopen.sdo.subindex":    {},
+	"canopen.sdo.direction":   {},
+	"canopen.sdo.operation":   {},
+	"canopen.cob_id":          {},
+	"canopen.nmt_state":       {},
+	"canopen.emcy.error_code": {},
+	"canopen.emcy.register":   {},
+	"canopen.raw.data":        {},
+}
+
+// validateStaticAttributes checks reserved keys and that each attribute value has a
 // type the confmap YAML decoder can actually produce: string, bool, int
 // (the platform word size; only used for values that fit in it), int64
 // (larger signed values, notably on 32-bit builds), uint64 (positive values
@@ -132,6 +237,9 @@ func (s *FieldConfig) validate(scope string) error {
 // are accepted here.
 func validateStaticAttributes(scope string, attrs map[string]any) error {
 	for key, value := range attrs {
+		if _, reserved := receiverAttributeKeys[key]; reserved {
+			return fmt.Errorf("%s attribute %q: key is reserved by the canopen receiver", scope, key)
+		}
 		switch value := value.(type) {
 		case string, bool, int, int64, float64:
 		case uint64:
@@ -158,26 +266,14 @@ type PDOConfig struct {
 }
 
 func (p *PDOConfig) validate() error {
-	if p.Name == "" {
-		return errors.New("pdo: name must not be empty")
-	}
+	name := pdoName(*p)
 	if p.CobID == 0 || p.CobID > 0x1FFFFFFF {
-		return fmt.Errorf("pdo %q: cob_id 0x%X out of range", p.Name, p.CobID)
+		return fmt.Errorf("pdo %q: cob_id 0x%X out of range", name, p.CobID)
 	}
 	if len(p.Fields) == 0 {
-		return fmt.Errorf("pdo %q: must declare at least one field", p.Name)
+		return fmt.Errorf("pdo %q: must declare at least one field", name)
 	}
-	seen := make(map[string]struct{}, len(p.Fields))
-	for i := range p.Fields {
-		if err := p.Fields[i].validate(fmt.Sprintf("pdo %q field", p.Name)); err != nil {
-			return err
-		}
-		if _, dup := seen[p.Fields[i].Name]; dup {
-			return fmt.Errorf("pdo %q: duplicate field name %q", p.Name, p.Fields[i].Name)
-		}
-		seen[p.Fields[i].Name] = struct{}{}
-	}
-	return nil
+	return validateFields(p.Fields, fmt.Sprintf("pdo %q", name), pdoFieldPrefix(p.CobID))
 }
 
 // SimpleEventConfig configures emission for a built-in sniffed event class
@@ -197,6 +293,7 @@ func (s *SimpleEventConfig) validate(name string) error {
 // Multiple Fields entries decode a struct - e.g. a multi-field CANopen
 // record - from one object; a single entry decodes a plain scalar object.
 type SDOObjectConfig struct {
+	Name     string        `mapstructure:"name"`
 	NodeID   uint8         `mapstructure:"node_id"`
 	Index    uint16        `mapstructure:"index"`
 	SubIndex uint8         `mapstructure:"sub_index"`
@@ -210,17 +307,7 @@ func (s *SDOObjectConfig) validate(scope string) error {
 	if len(s.Fields) == 0 {
 		return fmt.Errorf("%s: must declare at least one field", scope)
 	}
-	seen := make(map[string]struct{}, len(s.Fields))
-	for i := range s.Fields {
-		if err := s.Fields[i].validate(scope + " field"); err != nil {
-			return err
-		}
-		if _, dup := seen[s.Fields[i].Name]; dup {
-			return fmt.Errorf("%s: duplicate field name %q", scope, s.Fields[i].Name)
-		}
-		seen[s.Fields[i].Name] = struct{}{}
-	}
-	return nil
+	return validateFields(s.Fields, scope, sdoFieldPrefix(s.Index, s.SubIndex))
 }
 
 // SDOSniffConfig configures passive observation of SDO frames exchanged by
@@ -290,10 +377,11 @@ func validatePDOs(pdos []PDOConfig) error {
 		if err := pdos[i].validate(); err != nil {
 			return err
 		}
-		if _, dup := seen[pdos[i].Name]; dup {
-			return fmt.Errorf("pdo: duplicate pdo name %q", pdos[i].Name)
+		name := pdoName(pdos[i])
+		if _, dup := seen[name]; dup {
+			return fmt.Errorf("pdo: duplicate pdo name %q", name)
 		}
-		seen[pdos[i].Name] = struct{}{}
+		seen[name] = struct{}{}
 		if _, dup := cobIDs[pdos[i].CobID]; dup {
 			return fmt.Errorf("pdo: duplicate cob_id 0x%X", pdos[i].CobID)
 		}
@@ -383,7 +471,7 @@ func (s *SDOConfig) validate() error {
 		passiveObjects[sdoObjectKey(object)] = object
 	}
 	for i, object := range s.Poll.Objects {
-		if passive, exists := passiveObjects[sdoObjectKey(object)]; exists && !reflect.DeepEqual(passive.Fields, object.Fields) {
+		if passive, exists := passiveObjects[sdoObjectKey(object)]; exists && (!reflect.DeepEqual(passive.Fields, object.Fields) || sdoName(passive) != sdoName(object)) {
 			return fmt.Errorf("sdo.poll.objects[%d]: configuration conflicts with passive object %s", i, sdoObjectKey(object))
 		}
 	}
@@ -437,31 +525,19 @@ func (t RawTransactionConfig) effectiveMode() string {
 }
 
 func (r *RawMessageConfig) validate() error {
-	if r.Name == "" {
-		return errors.New("raw.sniff.messages: name must not be empty")
-	}
+	name := rawMessageName(*r)
 	if r.CobID == 0 || r.CobID > 0x7FF {
-		return fmt.Errorf("raw message %q: cob_id 0x%X out of range for an 11-bit standard COB-ID", r.Name, r.CobID)
+		return fmt.Errorf("raw message %q: cob_id 0x%X out of range for an 11-bit standard COB-ID", name, r.CobID)
 	}
 	for i := range r.Match {
-		if err := r.Match[i].validate(fmt.Sprintf("raw message %q match[%d]", r.Name, i)); err != nil {
+		if err := r.Match[i].validate(fmt.Sprintf("raw message %q match[%d]", name, i)); err != nil {
 			return err
 		}
 	}
 	if len(r.Fields) == 0 {
-		return fmt.Errorf("raw message %q: must declare at least one field", r.Name)
+		return fmt.Errorf("raw message %q: must declare at least one field", name)
 	}
-	seen := make(map[string]struct{}, len(r.Fields))
-	for i := range r.Fields {
-		if err := r.Fields[i].validate(fmt.Sprintf("raw message %q field", r.Name)); err != nil {
-			return err
-		}
-		if _, dup := seen[r.Fields[i].Name]; dup {
-			return fmt.Errorf("raw message %q: duplicate field name %q", r.Name, r.Fields[i].Name)
-		}
-		seen[r.Fields[i].Name] = struct{}{}
-	}
-	return nil
+	return validateFields(r.Fields, fmt.Sprintf("raw message %q", name), rawMessageFieldPrefix(*r))
 }
 
 // RawFrameConfig configures passive capture and generic request/response
@@ -505,10 +581,11 @@ func (r *RawFrameConfig) validate() error {
 		if err := r.Messages[i].validate(); err != nil {
 			return fmt.Errorf("raw.sniff.messages[%d]: %w", i, err)
 		}
-		if _, dup := seenNames[r.Messages[i].Name]; dup {
-			return fmt.Errorf("raw.sniff.messages: duplicate name %q", r.Messages[i].Name)
+		name := rawMessageName(r.Messages[i])
+		if _, dup := seenNames[name]; dup {
+			return fmt.Errorf("raw.sniff.messages: duplicate name %q", name)
 		}
-		seenNames[r.Messages[i].Name] = struct{}{}
+		seenNames[name] = struct{}{}
 	}
 	return nil
 }
@@ -521,7 +598,7 @@ type RawResponseConfig struct {
 	Fields []FieldConfig  `mapstructure:"fields"`
 }
 
-func (r *RawResponseConfig) validate(scope string) error {
+func (r *RawResponseConfig) validate(scope, fieldPrefix string) error {
 	if r.CobID == 0 || r.CobID > 0x7FF {
 		return fmt.Errorf("%s.response: cob_id 0x%X out of range for an 11-bit standard COB-ID", scope, r.CobID)
 	}
@@ -536,17 +613,7 @@ func (r *RawResponseConfig) validate(scope string) error {
 	if len(r.Fields) == 0 {
 		return fmt.Errorf("%s.response: must declare at least one field", scope)
 	}
-	seen := make(map[string]struct{}, len(r.Fields))
-	for i := range r.Fields {
-		if err := r.Fields[i].validate(scope + ".response field"); err != nil {
-			return err
-		}
-		if _, dup := seen[r.Fields[i].Name]; dup {
-			return fmt.Errorf("%s.response: duplicate field name %q", scope, r.Fields[i].Name)
-		}
-		seen[r.Fields[i].Name] = struct{}{}
-	}
-	return nil
+	return validateFields(r.Fields, scope+".response", fieldPrefix)
 }
 
 // RawTransactionConfig declares a generic CAN request/response transaction.
@@ -565,46 +632,44 @@ type RawTransactionConfig struct {
 }
 
 func (r *RawTransactionConfig) validate() error {
-	if r.Name == "" {
-		return errors.New("raw.transactions: name must not be empty")
-	}
+	name := rawTransactionName(*r)
 	if r.CobID == 0 || r.CobID > 0x7FF {
-		return fmt.Errorf("raw transaction %q: cob_id 0x%X out of range", r.Name, r.CobID)
+		return fmt.Errorf("raw transaction %q: cob_id 0x%X out of range", name, r.CobID)
 	}
 	if len(r.Payload) == 0 || len(r.Payload) > 8 {
-		return fmt.Errorf("raw transaction %q: payload must be 1..8 bytes", r.Name)
+		return fmt.Errorf("raw transaction %q: payload must be 1..8 bytes", name)
 	}
 	if r.Timeout <= 0 {
-		return fmt.Errorf("raw transaction %q: timeout must be > 0", r.Name)
+		return fmt.Errorf("raw transaction %q: timeout must be > 0", name)
 	}
 	if r.Interval < 0 {
-		return fmt.Errorf("raw transaction %q: interval must be >= 0", r.Name)
+		return fmt.Errorf("raw transaction %q: interval must be >= 0", name)
 	}
 	switch r.effectiveMode() {
 	case "once":
 		if r.Interval != 0 {
-			return fmt.Errorf("raw transaction %q: interval is only valid in interval mode", r.Name)
+			return fmt.Errorf("raw transaction %q: interval is only valid in interval mode", name)
 		}
 	case "interval":
 		if r.Interval <= 0 {
-			return fmt.Errorf("raw transaction %q: interval must be > 0 in interval mode", r.Name)
+			return fmt.Errorf("raw transaction %q: interval must be > 0 in interval mode", name)
 		}
 	default:
-		return fmt.Errorf("raw transaction %q: mode must be once or interval", r.Name)
+		return fmt.Errorf("raw transaction %q: mode must be once or interval", name)
 	}
 	if r.Backoff < 0 || r.MaxBackoff < 0 {
-		return fmt.Errorf("raw transaction %q: backoff values must be >= 0", r.Name)
+		return fmt.Errorf("raw transaction %q: backoff values must be >= 0", name)
 	}
 	if r.MaxBackoff > 0 && r.Backoff > r.MaxBackoff {
-		return fmt.Errorf("raw transaction %q: max_backoff must be >= backoff", r.Name)
+		return fmt.Errorf("raw transaction %q: max_backoff must be >= backoff", name)
 	}
 	if r.MaxRetries != nil && *r.MaxRetries < 0 {
-		return fmt.Errorf("raw transaction %q: max_retries must be >= 0", r.Name)
+		return fmt.Errorf("raw transaction %q: max_retries must be >= 0", name)
 	}
 	if r.effectiveMode() == "once" && r.Retry && r.MaxRetries == nil {
-		return fmt.Errorf("raw transaction %q: max_retries is required when retry is enabled in once mode", r.Name)
+		return fmt.Errorf("raw transaction %q: max_retries is required when retry is enabled in once mode", name)
 	}
-	return r.Response.validate(fmt.Sprintf("raw transaction %q", r.Name))
+	return r.Response.validate(fmt.Sprintf("raw transaction %q", name), rawTransactionFieldPrefix(*r))
 }
 
 // RawConfig groups non-CANopen (vendor/proprietary) CAN traffic config.
@@ -623,10 +688,11 @@ func (r *RawConfig) validate() error {
 		if err := r.Transactions[i].validate(); err != nil {
 			return fmt.Errorf("raw.transactions[%d]: %w", i, err)
 		}
-		if _, dup := seenNames[r.Transactions[i].Name]; dup {
-			return fmt.Errorf("raw.transactions: duplicate name %q", r.Transactions[i].Name)
+		name := rawTransactionName(r.Transactions[i])
+		if _, dup := seenNames[name]; dup {
+			return fmt.Errorf("raw.transactions: duplicate name %q", name)
 		}
-		seenNames[r.Transactions[i].Name] = struct{}{}
+		seenNames[name] = struct{}{}
 		// Multiple transactions can legitimately share one request cob_id
 		// (cob_id, payload) pair identifies a genuine duplicate.
 		requestKey := fmt.Sprintf("0x%X:%X", r.Transactions[i].CobID, r.Transactions[i].Payload)
@@ -638,7 +704,7 @@ func (r *RawConfig) validate() error {
 			previous := r.Transactions[previousIndex]
 			current := r.Transactions[i]
 			if previous.Response.CobID == current.Response.CobID && rawMatchesCanOverlap(previous.Response.Match, current.Response.Match) {
-				return fmt.Errorf("raw.transactions[%d]: response.match overlaps transaction %q on cob_id 0x%03X", i, previous.Name, current.Response.CobID)
+				return fmt.Errorf("raw.transactions[%d]: response.match overlaps transaction %q on cob_id 0x%03X", i, rawTransactionName(previous), current.Response.CobID)
 			}
 		}
 	}
@@ -743,35 +809,35 @@ func (cfg *Config) Validate() error {
 	}
 	for _, pdo := range cfg.PDO {
 		for _, field := range pdo.Fields {
-			if err := checkOutputs(fmt.Sprintf("pdo %q field %q", pdo.Name, field.Name), field.Metrics, field.Logs); err != nil {
+			if err := checkOutputs(fmt.Sprintf("pdo %q field %q", pdoName(pdo), fieldName(field, pdoFieldPrefix(pdo.CobID))), field.Metrics, field.Logs); err != nil {
 				return err
 			}
 		}
 	}
 	for _, object := range cfg.SDO.Sniff.Objects {
 		for _, field := range object.Fields {
-			if err := checkOutputs(fmt.Sprintf("sdo.sniff object %d:%04X:%02X field %q", object.NodeID, object.Index, object.SubIndex, field.Name), field.Metrics, field.Logs); err != nil {
+			if err := checkOutputs(fmt.Sprintf("sdo.sniff object %d:%04X:%02X field %q", object.NodeID, object.Index, object.SubIndex, fieldName(field, sdoFieldPrefix(object.Index, object.SubIndex))), field.Metrics, field.Logs); err != nil {
 				return err
 			}
 		}
 	}
 	for _, object := range cfg.SDO.Poll.Objects {
 		for _, field := range object.Fields {
-			if err := checkOutputs(fmt.Sprintf("sdo.poll object %d:%04X:%02X field %q", object.NodeID, object.Index, object.SubIndex, field.Name), field.Metrics, field.Logs); err != nil {
+			if err := checkOutputs(fmt.Sprintf("sdo.poll object %d:%04X:%02X field %q", object.NodeID, object.Index, object.SubIndex, fieldName(field, sdoFieldPrefix(object.Index, object.SubIndex))), field.Metrics, field.Logs); err != nil {
 				return err
 			}
 		}
 	}
 	for _, msg := range cfg.Raw.Sniff.Messages {
 		for _, field := range msg.Fields {
-			if err := checkOutputs(fmt.Sprintf("raw.sniff message %q field %q", msg.Name, field.Name), field.Metrics, field.Logs); err != nil {
+			if err := checkOutputs(fmt.Sprintf("raw.sniff message %q field %q", rawMessageName(msg), fieldName(field, rawMessageFieldPrefix(msg))), field.Metrics, field.Logs); err != nil {
 				return err
 			}
 		}
 	}
 	for _, txn := range cfg.Raw.Transactions {
 		for _, field := range txn.Response.Fields {
-			if err := checkOutputs(fmt.Sprintf("raw transaction %q field %q", txn.Name, field.Name), field.Metrics, field.Logs); err != nil {
+			if err := checkOutputs(fmt.Sprintf("raw transaction %q field %q", rawTransactionName(txn), fieldName(field, rawTransactionFieldPrefix(txn))), field.Metrics, field.Logs); err != nil {
 				return err
 			}
 		}

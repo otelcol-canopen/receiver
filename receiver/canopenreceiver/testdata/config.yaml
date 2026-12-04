@@ -19,7 +19,8 @@ sdo:
         client_to_server_cob_id: 0x611
         server_to_client_cob_id: 0x591
     objects:
-      - node_id: 30
+      - name: canopen.mcu
+        node_id: 30
         index: 0x20F0
         sub_index: 0x11
         fields:
@@ -30,7 +31,8 @@ sdo:
     mode: interval
     interval: 1h
     objects:
-      - node_id: 30
+      - name: canopen.mcu
+        node_id: 30
         index: 0x20F0
         sub_index: 0x11
         fields:

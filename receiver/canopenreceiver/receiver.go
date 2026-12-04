@@ -82,21 +82,21 @@ func buildSnifferConfig(cfg *Config) sniffer.Config {
 	}
 	for _, object := range cfg.SDO.Sniff.Objects {
 		sc.SDOObjects = append(sc.SDOObjects, sniffer.SDOObjectDef{
-			NodeID: object.NodeID, Index: object.Index, SubIndex: object.SubIndex,
-			Fields: buildSnifferFields(object.Fields),
+			Name: sdoName(object), NodeID: object.NodeID, Index: object.Index, SubIndex: object.SubIndex,
+			Fields: buildSnifferFields(object.Fields, sdoFieldPrefix(object.Index, object.SubIndex)),
 		})
 	}
 	for _, object := range cfg.SDO.Poll.Objects {
 		sc.SDOObjects = append(sc.SDOObjects, sniffer.SDOObjectDef{
-			NodeID: object.NodeID, Index: object.Index, SubIndex: object.SubIndex,
-			Fields: buildSnifferFields(object.Fields),
+			Name: sdoName(object), NodeID: object.NodeID, Index: object.Index, SubIndex: object.SubIndex,
+			Fields: buildSnifferFields(object.Fields, sdoFieldPrefix(object.Index, object.SubIndex)),
 		})
 	}
 	for _, id := range cfg.Raw.Sniff.CobIDs {
 		sc.RawCobIDs[id] = struct{}{}
 	}
 	for _, msg := range cfg.Raw.Sniff.Messages {
-		def := sniffer.RawMessageDef{Name: msg.Name, Fields: buildSnifferFields(msg.Fields)}
+		def := sniffer.RawMessageDef{Name: rawMessageName(msg), Fields: buildSnifferFields(msg.Fields, rawMessageFieldPrefix(msg))}
 		for _, m := range msg.Match {
 			def.Match = append(def.Match, sniffer.RawMatch{ByteOffset: m.ByteOffset, Value: m.Value})
 		}
@@ -104,18 +104,18 @@ func buildSnifferConfig(cfg *Config) sniffer.Config {
 		sc.RawCobIDs[msg.CobID] = struct{}{}
 	}
 	for _, pdo := range cfg.PDO {
-		sc.PDOs[pdo.CobID] = sniffer.PDODef{Name: pdo.Name, CobID: pdo.CobID, Fields: buildSnifferFields(pdo.Fields)}
+		sc.PDOs[pdo.CobID] = sniffer.PDODef{Name: pdoName(pdo), CobID: pdo.CobID, Fields: buildSnifferFields(pdo.Fields, pdoFieldPrefix(pdo.CobID))}
 	}
 	return sc
 }
 
 // buildSnifferFields converts a list of FieldConfig into the sniffer
 // package's independent Field type.
-func buildSnifferFields(fields []FieldConfig) []sniffer.Field {
+func buildSnifferFields(fields []FieldConfig, prefix string) []sniffer.Field {
 	out := make([]sniffer.Field, 0, len(fields))
 	for _, field := range fields {
 		out = append(out, sniffer.Field{
-			Name:       field.Name,
+			Name:       fieldName(field, prefix),
 			BitOffset:  field.BitOffset,
 			Type:       field.Type,
 			ByteLen:    field.ByteLen,

@@ -30,6 +30,8 @@ func TestLoadConfig(t *testing.T) {
 	require.Len(t, cfg.SDO.Sniff.Channels, 2)
 	assert.EqualValues(t, 0x611, cfg.SDO.Sniff.Channels[1].ClientToServerCobID)
 	require.Len(t, cfg.SDO.Sniff.Objects, 1)
+	assert.Equal(t, "canopen.mcu", cfg.SDO.Sniff.Objects[0].Name)
+	assert.Equal(t, "canopen.mcu", cfg.SDO.Poll.Objects[0].Name)
 	assert.EqualValues(t, 30, cfg.SDO.Sniff.Objects[0].NodeID)
 	assert.EqualValues(t, 0x20F0, cfg.SDO.Sniff.Objects[0].Index)
 	assert.EqualValues(t, 0x11, cfg.SDO.Sniff.Objects[0].SubIndex)
@@ -70,6 +72,128 @@ func validBaseConfig() *Config {
 func TestConfig_Validate_OK(t *testing.T) {
 	cfg := validBaseConfig()
 	require.NoError(t, cfg.Validate())
+}
+
+func TestConfig_RejectsReceiverOwnedFieldAttributes(t *testing.T) {
+	keys := []string{
+		"network.interface.name", "canopen.node_id", "canopen.name",
+		"canopen.sdo.index", "canopen.sdo.subindex", "canopen.sdo.direction",
+		"canopen.sdo.operation", "canopen.cob_id", "canopen.nmt_state",
+		"canopen.emcy.error_code", "canopen.emcy.register", "canopen.raw.data",
+	}
+	sources := map[string]func(*Config, FieldConfig){
+		"pdo": func(cfg *Config, field FieldConfig) {
+			cfg.PDO[0].Fields = []FieldConfig{field}
+		},
+		"sdo sniff": func(cfg *Config, field FieldConfig) {
+			cfg.SDO.Sniff.Objects = []SDOObjectConfig{{NodeID: 1, Fields: []FieldConfig{field}}}
+		},
+		"sdo poll": func(cfg *Config, field FieldConfig) {
+			cfg.SDO.Poll.Objects = []SDOObjectConfig{{NodeID: 1, Fields: []FieldConfig{field}}}
+		},
+		"raw sniff": func(cfg *Config, field FieldConfig) {
+			cfg.Raw.Sniff.Messages = []RawMessageConfig{{CobID: 0x501, Fields: []FieldConfig{field}}}
+		},
+		"raw transaction": func(cfg *Config, field FieldConfig) {
+			cfg.Raw.Transactions = []RawTransactionConfig{{
+				CobID: 0x502, Payload: []byte{1}, Timeout: time.Second,
+				Response: RawResponseConfig{CobID: 0x503, Match: []RawMatchByte{{Value: 1}}, Fields: []FieldConfig{field}},
+			}}
+		},
+	}
+	for name, configure := range sources {
+		t.Run(name, func(t *testing.T) {
+			for _, key := range keys {
+				t.Run(key, func(t *testing.T) {
+					cfg := validBaseConfig()
+					configure(cfg, FieldConfig{Name: "signal", Type: codec.Uint8, Attributes: map[string]any{key: "x"}})
+					require.ErrorContains(t, cfg.Validate(), `attribute "`+key+`": key is reserved by the canopen receiver`)
+				})
+			}
+			cfg := validBaseConfig()
+			configure(cfg, FieldConfig{Name: "signal", Type: codec.Uint8, Attributes: map[string]any{"canopen.custom": "x", "intervention.type": 1}})
+			require.NoError(t, cfg.Validate())
+		})
+	}
+}
+
+func TestConfig_ValidateOptionalNamesAndFallbacks(t *testing.T) {
+	cfg := validBaseConfig()
+	cfg.PDO = []PDOConfig{{
+		CobID: 0x181, Fields: []FieldConfig{{Type: codec.Uint8}, {BitOffset: 8, Type: codec.Uint8}},
+	}}
+	cfg.SDO.Sniff.Objects = []SDOObjectConfig{{
+		NodeID: 1, Index: 0x2001, SubIndex: 2, Fields: []FieldConfig{{Type: codec.Uint8}},
+	}}
+	cfg.SDO.Poll.Objects = []SDOObjectConfig{cfg.SDO.Sniff.Objects[0]}
+	cfg.Raw.Sniff.Messages = []RawMessageConfig{
+		{CobID: 0x501, Match: []RawMatchByte{{ByteOffset: 0, Value: 1}}, Fields: []FieldConfig{{Type: codec.Uint8}}},
+		{CobID: 0x501, Match: []RawMatchByte{{ByteOffset: 0, Value: 2}}, Fields: []FieldConfig{{Type: codec.Uint8}}},
+	}
+	cfg.Raw.Transactions = []RawTransactionConfig{
+		{CobID: 0x502, Payload: []byte{1}, Timeout: time.Second, Response: RawResponseConfig{CobID: 0x503, Match: []RawMatchByte{{Value: 1}}, Fields: []FieldConfig{{Type: codec.Uint8}}}},
+		{CobID: 0x502, Payload: []byte{2}, Timeout: time.Second, Response: RawResponseConfig{CobID: 0x503, Match: []RawMatchByte{{Value: 2}}, Fields: []FieldConfig{{Type: codec.Uint8}}}},
+	}
+	require.NoError(t, cfg.Validate())
+	require.NoError(t, cfg.Validate())
+	assert.NotEqual(t, rawMessageName(cfg.Raw.Sniff.Messages[0]), rawMessageName(cfg.Raw.Sniff.Messages[1]))
+	assert.NotEqual(t, rawTransactionName(cfg.Raw.Transactions[0]), rawTransactionName(cfg.Raw.Transactions[1]))
+	assert.NotEqual(t, fieldName(cfg.PDO[0].Fields[0], pdoFieldPrefix(0x181)), fieldName(cfg.PDO[0].Fields[1], pdoFieldPrefix(0x181)))
+
+	cfg.SDO.Poll.Objects[0].Name = "different"
+	require.ErrorContains(t, cfg.Validate(), "configuration conflicts with passive object")
+}
+
+func TestConfig_ValidateRejectsExplicitNameMatchingFallback(t *testing.T) {
+	cfg := validBaseConfig()
+	cfg.PDO[0].Fields = []FieldConfig{
+		{Type: codec.Uint8},
+		{Name: "canopen.pdo.cob_181.bit_0", BitOffset: 8, Type: codec.Uint8},
+	}
+	require.ErrorContains(t, cfg.Validate(), "duplicate field name")
+}
+
+func TestConfig_ValidateOverlappingUnnamedFields(t *testing.T) {
+	tests := []struct {
+		name   string
+		fields []FieldConfig
+		valid  bool
+	}{
+		{"both unnamed", []FieldConfig{{Type: codec.Uint8}, {Type: codec.Uint16}}, false},
+		{"one unnamed", []FieldConfig{{Name: "first", Type: codec.Uint8}, {Type: codec.Uint16}}, false},
+		{"both named", []FieldConfig{{Name: "first", Type: codec.Uint8}, {Name: "second", Type: codec.Uint16}}, true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cfg := validBaseConfig()
+			cfg.PDO[0].Fields = tt.fields
+			if tt.valid {
+				require.NoError(t, cfg.Validate())
+			} else {
+				require.ErrorContains(t, cfg.Validate(), "fields sharing bit_offset 0 must have explicit names")
+			}
+		})
+	}
+}
+
+func TestConfig_UnnamedValidationErrorsUseFallbackNames(t *testing.T) {
+	t.Run("pdo", func(t *testing.T) {
+		cfg := validBaseConfig()
+		cfg.PDO[0].Name = ""
+		cfg.PDO[0].Fields[0] = FieldConfig{Type: codec.Uint8, Logs: true}
+		cfg.Logs.Enabled = false
+		require.ErrorContains(t, cfg.Validate(), `pdo "0x181" field "canopen.pdo.cob_181.bit_0"`)
+	})
+	t.Run("raw message", func(t *testing.T) {
+		cfg := validBaseConfig()
+		cfg.Raw.Sniff.Messages = []RawMessageConfig{{CobID: 0x501}}
+		require.ErrorContains(t, cfg.Validate(), `raw message "0x501": must declare`)
+	})
+	t.Run("raw transaction", func(t *testing.T) {
+		cfg := validBaseConfig()
+		cfg.Raw.Transactions = []RawTransactionConfig{{CobID: 0x502, Payload: []byte{1}}}
+		require.ErrorContains(t, cfg.Validate(), `raw transaction "0x502.01": timeout`)
+	})
 }
 
 func TestConfig_Validate_EmptyInterface(t *testing.T) {
@@ -542,7 +666,7 @@ func TestConfig_Validate_RawMessageEmptyName(t *testing.T) {
 	cfg.Raw.Sniff.Messages = []RawMessageConfig{
 		{CobID: 0x50E, Fields: []FieldConfig{{Name: "f", Type: codec.Uint8, Metrics: true}}},
 	}
-	require.Error(t, cfg.Validate())
+	require.NoError(t, cfg.Validate())
 }
 
 func TestConfig_Validate_RawMessageBadCobID(t *testing.T) {

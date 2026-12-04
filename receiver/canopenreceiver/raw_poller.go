@@ -87,7 +87,7 @@ func (p *rawTransactionPoller) poll(transaction RawTransactionConfig) {
 		if err == nil {
 			if attempt > 1 {
 				p.receiver.settings.Logger.Info("canopen: raw transaction recovered after retry",
-					zap.String("transaction", transaction.Name),
+					zap.String("transaction", rawTransactionName(transaction)),
 					zap.Uint32("request_cob_id", transaction.CobID),
 					zap.Uint32("response_cob_id", transaction.Response.CobID),
 					zap.Int("attempts", attempt),
@@ -107,7 +107,7 @@ func (p *rawTransactionPoller) poll(transaction RawTransactionConfig) {
 				failureMessage = "canopen: raw transaction failed; retries disabled"
 			}
 			p.receiver.settings.Logger.Warn(failureMessage,
-				zap.String("transaction", transaction.Name),
+				zap.String("transaction", rawTransactionName(transaction)),
 				zap.Uint32("request_cob_id", transaction.CobID),
 				zap.Uint32("response_cob_id", transaction.Response.CobID),
 				zap.Int("attempts", attempt),
@@ -117,7 +117,7 @@ func (p *rawTransactionPoller) poll(transaction RawTransactionConfig) {
 			return
 		}
 		p.receiver.settings.Logger.Warn("canopen: raw transaction attempt failed; retry scheduled",
-			zap.String("transaction", transaction.Name),
+			zap.String("transaction", rawTransactionName(transaction)),
 			zap.Uint32("request_cob_id", transaction.CobID),
 			zap.Uint32("response_cob_id", transaction.Response.CobID),
 			zap.Int("attempt", attempt),
@@ -198,16 +198,18 @@ func rawTransactionMatches(matches []RawMatchByte, data []byte) bool {
 func (r *canopenReceiver) emitRawTransaction(transaction RawTransactionConfig, frame cantransport.Frame) {
 	r.buildersMu.Lock()
 	defer r.buildersMu.Unlock()
-	resourceAttrs := map[string]string{"canopen.interface": r.cfg.Interface}
-	resourceAttrs["canopen.cob_id"] = fmt.Sprintf("0x%03X", frame.ID)
+	resourceAttrs := map[string]string{"network.interface.name": r.cfg.Interface}
+	cobID := fmt.Sprintf("0x%03X", frame.ID)
+	name := rawTransactionName(transaction)
 	bodyMap := make(map[string]any, len(transaction.Response.Fields))
-	logAttrs := map[string]any{"canopen.raw.transaction": transaction.Name}
+	logAttrs := map[string]any{"canopen.name": name, "canopen.cob_id": cobID}
 	for _, field := range transaction.Response.Fields {
+		nameOfField := fieldName(field, rawTransactionFieldPrefix(transaction))
 		value, err := codec.Decode(frame.Data, field.Type, field.BitOffset, field.ByteLen)
 		if err != nil {
 			if field.Type == codec.UintAuto {
 				r.settings.Logger.Warn("canopen: failed to decode uint_auto",
-					zap.String("transaction", transaction.Name), zap.String("field", field.Name), zap.Error(err))
+					zap.String("transaction", name), zap.String("field", nameOfField), zap.Error(err))
 			}
 			continue
 		}
@@ -216,17 +218,22 @@ func (r *canopenReceiver) emitRawTransaction(transaction RawTransactionConfig, f
 			if field.MetricType == MetricSum {
 				kind = emit.KindSum
 			}
+			attrs := make(map[string]any, len(field.Attributes)+1)
+			for key, attr := range field.Attributes {
+				attrs[key] = attr
+			}
+			attrs["canopen.cob_id"] = cobID
 			r.metricsBuilder.Add(emit.MetricPoint{
 				ResourceAttrs: resourceAttrs,
-				Name:          field.Name,
+				Name:          nameOfField,
 				Unit:          field.Unit,
 				Kind:          kind,
 				Value:         codec.ApplyScale(value, field.Scale, field.Offset),
-				Attributes:    field.Attributes,
+				Attributes:    attrs,
 			})
 		}
 		if field.Logs && r.logsIfEnabled() != nil {
-			bodyMap[field.Name] = value.BodyValue(field.Scale, field.Offset)
+			bodyMap[nameOfField] = value.BodyValue(field.Scale, field.Offset)
 			for key, attr := range field.Attributes {
 				logAttrs[key] = attr
 			}
@@ -235,10 +242,12 @@ func (r *canopenReceiver) emitRawTransaction(transaction RawTransactionConfig, f
 	if len(bodyMap) == 0 || r.logsIfEnabled() == nil {
 		return
 	}
+	logAttrs["canopen.cob_id"] = cobID
+	logAttrs["canopen.name"] = name
 	record := emit.LogRecord{
 		ResourceAttrs: resourceAttrs,
 		Severity:      plog.SeverityNumberInfo,
-		Body:          fmt.Sprintf("canopen raw transaction %s decoded", transaction.Name),
+		Body:          fmt.Sprintf("canopen raw transaction %s decoded", name),
 		Attributes:    logAttrs,
 	}
 	if len(bodyMap) == 1 {
