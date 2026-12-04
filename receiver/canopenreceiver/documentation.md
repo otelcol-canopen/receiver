@@ -18,13 +18,7 @@ For SDOs, index and subindex are integers; raw COB-IDs are hexadecimal strings.
 The receiver-generated `canopen.name`, SDO index/subindex, and raw COB-ID
 take precedence over configured field attributes with the same keys.
 
-This changes the previous telemetry schema: `canopen.interface` is replaced
-by `network.interface.name`, and `canopen.pdo.name`, `canopen.raw.message`
-and `canopen.raw.transaction` are replaced by `canopen.name`.
-`canopen.node_id` is no longer
-duplicated on heartbeat, EMCY, and SDO log records; SDO index/subindex and raw
-COB-ID are no longer resource attributes. Update downstream queries and
-dashboards to use the resource node ID and the record/data point attributes.
+
 
 ## Attribute conventions
 
