@@ -58,6 +58,8 @@ func (c *socketCANConn) Recv(ctx context.Context) (Frame, error) {
 	}
 	if !c.recv.Receive() {
 		if err := c.recv.Err(); err != nil {
+			// The scanner retains read errors; reset it so retries read from the socket again.
+			c.recv = socketcan.NewReceiver(c.conn)
 			return Frame{}, fmt.Errorf("cantransport: receive: %w", err)
 		}
 		return Frame{}, ErrClosed

@@ -2,8 +2,12 @@ package canopenreceiver
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"os"
 	"sync"
+	"syscall"
+	"time"
 
 	"go.opentelemetry.io/collector/component"
 	"go.opentelemetry.io/collector/consumer"
@@ -215,13 +219,16 @@ func (r *canopenReceiver) dispatchLoop(ctx context.Context) {
 			if ctx.Err() != nil {
 				return
 			}
-			if err == context.DeadlineExceeded {
+			if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, os.ErrDeadlineExceeded) {
 				continue
 			}
-			if err == cantransport.ErrClosed {
+			if errors.Is(err, cantransport.ErrClosed) {
 				return
 			}
 			logger.Warn("canopen: frame receive error", zap.Error(err))
+			if errors.Is(err, syscall.ENETDOWN) && !waitContext(ctx, time.Second) {
+				return
+			}
 			continue
 		}
 
