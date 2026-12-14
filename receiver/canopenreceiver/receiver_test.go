@@ -2,7 +2,12 @@ package canopenreceiver
 
 import (
 	"context"
+	"fmt"
+	"net"
+	"os"
+	"syscall"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/stretchr/testify/assert"
@@ -26,6 +31,59 @@ type fakeBusDialer struct {
 
 func (d fakeBusDialer) Dial(ctx context.Context, iface string) (cantransport.Conn, error) {
 	return d.bus.Dial(ctx, iface)
+}
+
+type recvFuncConn struct {
+	cantransport.Conn
+	recv func(context.Context) (cantransport.Frame, error)
+}
+
+func (c recvFuncConn) Recv(ctx context.Context) (cantransport.Frame, error) {
+	return c.recv(ctx)
+}
+
+func TestReceiver_ReceiveTimeoutAndInterfaceDown(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		cfg := createDefaultConfig().(*Config)
+		cfg.Interface = "can2"
+		cfg.Heartbeat.Logs = true
+		set := receivertest.NewNopSettings(metadata.Type)
+		core, observedLogs := observer.New(zap.WarnLevel)
+		set.Logger = zap.New(core)
+		r := newCanopenReceiver(cfg, set, nil)
+		logsSink := new(consumertest.LogsSink)
+		r.logsConsumer = logsSink
+
+		down := fmt.Errorf("cantransport: receive: %w", &net.OpError{Op: "read", Net: cfg.Interface, Err: syscall.ENETDOWN})
+		results := []error{
+			fmt.Errorf("cantransport: receive: %w", &net.OpError{Op: "read", Net: cfg.Interface, Err: os.ErrDeadlineExceeded}),
+			fmt.Errorf("cantransport: receive: %w", context.DeadlineExceeded),
+			down,
+			down,
+			nil,
+			fmt.Errorf("cantransport: receive: %w", cantransport.ErrClosed),
+		}
+		var receiveTimes []time.Duration
+		start := time.Now()
+		r.conn = recvFuncConn{recv: func(context.Context) (cantransport.Frame, error) {
+			i := len(receiveTimes)
+			require.Less(t, i, len(results), "unexpected receive after the connection closed")
+			receiveTimes = append(receiveTimes, time.Since(start))
+			return cantransport.Frame{ID: 0x701, Data: []byte{0x05}}, results[i]
+		}}
+
+		r.wg.Add(1)
+		r.dispatchLoop(t.Context())
+
+		assert.Equal(t, []time.Duration{0, 0, 0, time.Second, 2 * time.Second, 2 * time.Second}, receiveTimes)
+		warnings := observedLogs.All()
+		require.Len(t, warnings, 2)
+		for _, warning := range warnings {
+			assert.Equal(t, "canopen: frame receive error", warning.Message)
+			assert.Equal(t, down.Error(), warning.ContextMap()["error"])
+		}
+		require.Len(t, logsSink.AllLogs(), 1, "the receiver should resume emitting frames")
+	})
 }
 
 func TestReceiver_EndToEnd_SniffPDOAndEMCY(t *testing.T) {

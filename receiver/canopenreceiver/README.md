@@ -121,6 +121,10 @@ section simply emits nothing. Any field that requests
 `metrics: true` requires `metrics.enabled: true` (likewise for `logs`);
 this is validated at startup.
 
+Read timeouts on an idle bus do not log warnings. If SocketCAN reports that
+the interface is down, the receiver logs a warning and waits one second before
+retrying.
+
 ### Heartbeat and EMCY
 
 | Field | Type | Description |
